@@ -14,7 +14,8 @@ import { UpdatePanel } from './update-panel';
 
 const watcher = require('./assets/menma/watch.png');
 const waiting = require('./assets/menma/waiting.png');
-const phoneSearch: { search(url: string): Promise<{ pageUrl: string; items: string } | null> } | undefined =
+type PhoneSearchResult = { pageUrl: string; items: string; diagnosticReport?: string };
+const phoneSearch: { search(url: string): Promise<PhoneSearchResult | null> } | undefined =
   Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
 
 const ink = '#222D25';
@@ -86,7 +87,7 @@ function SignIn({ onLogin, initialError }: { onLogin: (session: Session) => Prom
       <TextInput style={styles.input} value={code} onChangeText={setCode} secureTextEntry autoCapitalize="none"
         autoCorrect={false} autoComplete="off" onSubmitEditing={() => void submit()} accessibilityLabel="连接码" />
       <Action label={busy ? '登录中…' : '登录'} primary disabled={busy || !server || !email || !password || !code} onPress={() => void submit()} />
-      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+      {error ? <Text selectable accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     </View>} renderItem={() => null} />;
 }
 
@@ -99,6 +100,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [tasksError, setTasksError] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [phoneSearchReport, setPhoneSearchReport] = useState('');
   const [working, setWorking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [panel, setPanel] = useState<'updates' | 'connection' | null>(null);
@@ -202,16 +204,26 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     setWorking(true);
     setNotice('');
     setError('');
+    setPhoneSearchReport('');
+    let diagnosticReport: string | undefined;
+    let uploadStarted = false;
     try {
       const result = await phoneSearch.search(task.searchUrl);
       if (!result) return;
-      const { found } = await request<{ found: number }>(session, 'phone-search', {
+      diagnosticReport = result.diagnosticReport;
+      const body = {
         taskId: task.id, pageUrl: result.pageUrl, items: JSON.parse(result.items),
-      });
+      };
+      uploadStarted = true;
+      if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
+      const { found } = await request<{ found: number }>(session, 'phone-search', body);
+      if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　服务端已确认`);
       setNotice(found ? `手机读到 ${found} 件商品，已同步。` : '骏河屋这一页没有匹配商品。');
       await refresh();
     } catch (cause) {
-      showError(cause);
+      const report = diagnosticReport && `${diagnosticReport}\n上传　${uploadStarted ? '已发起，未取得成功回执' : '未发起'}`;
+      if (report) setPhoneSearchReport(report);
+      showError(report && cause instanceof ExpiredSession ? new ExpiredSession(`${cause.message}\n\n${report}`) : cause);
     } finally {
       busy.current = false;
       setWorking(false);
@@ -265,6 +277,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       </> : error ? <Action label="重新连接" onPress={() => void Promise.all([refresh(), refreshTasks()])} /> : <ActivityIndicator color={green} />}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {notice ? <Text style={styles.subtle}>{notice}</Text> : null}
+      {phoneSearchReport ? <Text selectable style={styles.subtle}>{phoneSearchReport}</Text> : null}
       <View style={styles.section}>
         <Text style={styles.heading}>最新发现{products.length ? ` · ${products.length}` : ''}</Text>
         {products.length ? <Action label="全部标为已看" disabled={working}
