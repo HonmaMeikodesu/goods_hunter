@@ -53,9 +53,9 @@ func (s *Service) MarkActiveProductsViewed(ctx context.Context, owner string, id
 	return s.db.MarkActiveProductsViewed(ctx, owner, ids)
 }
 
-// AcceptPhoneSearch saves an authenticated account's on-device Surugaya results.
-func (s *Service) AcceptPhoneSearch(ctx context.Context, owner, taskID string, page market.PhoneSearchPage) (int, error) {
-	if taskID == "" || len(taskID) > 255 {
+// AcceptPhoneSearch saves an authenticated account's on-device search results.
+func (s *Service) AcceptPhoneSearch(ctx context.Context, owner string, site model.Site, taskID string, page market.PhoneSearchPage) (int, error) {
+	if taskID == "" || len(taskID) > 255 || !market.SupportsPhoneSearch(site) {
 		return 0, problem.InvalidRequest
 	}
 	active, err := s.db.ActiveMode(ctx, owner)
@@ -65,7 +65,7 @@ func (s *Service) AcceptPhoneSearch(ctx context.Context, owner, taskID string, p
 	if !active {
 		return 0, problem.ActiveModeOff
 	}
-	j := s.findJob(jobKey{model.Surugaya, taskID})
+	j := s.findJob(jobKey{site, taskID})
 	if j == nil {
 		return 0, problem.TaskNotFound
 	}
@@ -85,18 +85,14 @@ func (s *Service) AcceptPhoneSearch(ctx context.Context, owner, taskID string, p
 	if err != nil {
 		return 0, problem.PhoneSearchMismatch
 	}
-	items, err := market.SurugayaPhoneItems(condition, page)
+	items, err := market.PhoneSearchItems(site, condition, page)
 	if err != nil {
 		return 0, problem.PhoneSearchMismatch
 	}
 	// Recheck active mode in the write transaction. Phone results go to the app only.
 	if len(items) > 0 {
-		pending, err := s.db.AcceptSearch(ctx, w, condition, items, false)
-		if err != nil {
+		if err := s.db.AcceptPhoneResults(ctx, w, condition, items); err != nil {
 			return 0, err
-		}
-		if len(pending) > 0 {
-			return 0, problem.ActiveModeOff
 		}
 	}
 	return len(items), nil

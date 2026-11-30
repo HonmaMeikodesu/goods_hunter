@@ -228,7 +228,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	} {
 		task.ID, task.Schedule = model.NewID(), "0 0 31 12 *"
 		save := db.CreateWatcher
-		if task.Site == model.Surugaya {
+		if task.Site == model.Surugaya || task.Site == model.Yahoo {
 			save = service.Register
 		}
 		if err := save(t.Context(), task); err != nil {
@@ -288,6 +288,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		"成人子分类": {"2084297892", true, true},
 		"普通分类":  {"2084023789", false, false},
 	}
+	var yahooPhoneTask mobileSearchTask
 	for _, task := range groups.Data[0].Tasks {
 		want, found := wantYahoo[task.Keyword]
 		link, err := url.Parse(task.SearchURL)
@@ -296,7 +297,21 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 			link.Query().Get("p") != task.Keyword || link.Query().Get("auccat") != want.category {
 			t.Fatalf("unexpected Yahoo search task: %+v", task)
 		}
+		if task.Keyword == "普通分类" {
+			yahooPhoneTask = task
+		}
 		delete(wantYahoo, task.Keyword)
+	}
+	optedInTasks := call("GET", mobile+"tasks?phoneSearch=Yahoo", "", "", nil, 200, "200", token)
+	var optedIn struct{ Data []mobileSiteTasks }
+	if err := json.Unmarshal(optedInTasks.Body.Bytes(), &optedIn); err != nil || len(optedIn.Data) != 2 ||
+		optedIn.Data[0].Site != model.Yahoo || len(optedIn.Data[0].Tasks) != 4 {
+		t.Fatalf("unexpected opted-in mobile tasks: %s", optedInTasks.Body)
+	}
+	for _, task := range optedIn.Data[0].Tasks {
+		if !task.PhoneSearch {
+			t.Fatal("an opted-in client must be able to open Yahoo auctions")
+		}
 	}
 	var phoneTask mobileSearchTask
 	for _, task := range groups.Data[1].Tasks {
@@ -352,7 +367,116 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		products.Data[0].Price != "1,000円" || len(mail.messages) != mailBeforePhone {
 		t.Fatalf("phone results must appear once in the app without email: %s", discoveries.Body)
 	}
-	call("GET", mobile+"products", "", "", nil, 200, "200", token)
+	yahooBody := func(pageURL string) string {
+		t.Helper()
+		encoded, err := json.Marshal(struct {
+			TaskID string     `json:"taskId"`
+			Site   model.Site `json:"site"`
+			market.PhoneSearchPage
+		}{TaskID: yahooPhoneTask.ID, Site: model.Yahoo, PhoneSearchPage: market.PhoneSearchPage{
+			PageURL: pageURL, Items: []market.PhoneSearchItem{
+				{Href: "/jp/auction/Fixture123", Name: "Test auction", Price: "1200", BuyNow: "1600", BidCount: "2"},
+			},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	call("POST", mobile+"phone-search", "application/json", yahooBody(yahooPhoneTask.SearchURL), nil, 400, "030503", otherToken)
+	call("POST", mobile+"phone-search", "application/json", yahooBody(phoneTask.SearchURL), nil, 400, "040004", token)
+	for range 2 {
+		out := call("POST", mobile+"phone-search", "application/json", yahooBody(yahooPhoneTask.SearchURL), nil, 200, "200", token)
+		if !strings.Contains(out.Body.String(), `"found":1`) {
+			t.Fatalf("unexpected Yahoo phone search response: %s", out.Body)
+		}
+	}
+	discoveries = call("GET", mobile+"products", "", "", nil, 200, "200", token)
+	if err := json.Unmarshal(discoveries.Body.Bytes(), &products); err != nil || len(products.Data) != 2 || len(mail.messages) != mailBeforePhone {
+		t.Fatalf("Yahoo phone result must appear once and send no email: %s", discoveries.Body)
+	}
+	var foundYahoo bool
+	for _, product := range products.Data {
+		foundYahoo = foundYahoo || product.Site == model.Yahoo && product.URL == "https://page.auctions.yahoo.co.jp/jp/auction/Fixture123" &&
+			product.Price == "1200"
+	}
+	if !foundYahoo {
+		t.Fatal("Yahoo phone result lost its auction URL or price")
+	}
+
+	allPhoneSites := []struct {
+		site   model.Site
+		schema string
+		item   market.PhoneSearchItem
+	}{
+		{model.Mercari, `{"keyword":"fixture"}`,
+			market.PhoneSearchItem{Href: "/item/m123", Name: "Fixture", Price: "1250", Status: "STATUS_ON_SALE"}},
+		{model.Mandarake, `{"keyword":"fixture","page":2}`,
+			market.PhoneSearchItem{Href: "/order/detailPage/item?itemCode=123", Name: "Fixture", Price: "1,250円"}},
+		{model.YahooFleamarket, `{"keyword":"fixture","epoch":2,"notifyExisting":true}`,
+			market.PhoneSearchItem{Href: "/item/z123", Name: "Fixture", Price: "1250", Status: "OPEN"}},
+		{model.Xianyu, `{"keyword":"fixture","minPrice":12,"notifyExisting":true}`,
+			market.PhoneSearchItem{Href: "/item?id=123", Name: "Fixture", Price: "1250"}},
+	}
+	for _, sample := range allPhoneSites {
+		watcher := model.Watcher{Owner: legacyEmail, Site: sample.site, Condition: sample.schema, Schedule: "0 0 31 12 *"}
+		if err := service.Register(t.Context(), watcher); err != nil {
+			t.Fatal(err)
+		}
+		watchers, err := service.List(t.Context(), legacyEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, saved := range watchers {
+			if saved.Site == sample.site {
+				watcher = saved
+				break
+			}
+		}
+		if watcher.ID == "" {
+			t.Fatalf("missing %s phone task", sample.site)
+		}
+		condition, err := model.ReadCondition(sample.site, sample.schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(struct {
+			TaskID string     `json:"taskId"`
+			Site   model.Site `json:"site"`
+			market.PhoneSearchPage
+		}{TaskID: watcher.ID, Site: sample.site, PhoneSearchPage: market.PhoneSearchPage{
+			PageURL: market.SearchURL(sample.site, condition), Items: []market.PhoneSearchItem{sample.item},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			out := call("POST", mobile+"phone-search", "application/json", string(body), nil, 200, "200", token)
+			if !strings.Contains(out.Body.String(), `"found":1`) {
+				t.Fatalf("%s did not accept the phone item: %s", sample.site, out.Body)
+			}
+		}
+		current, err := db.Watcher(t.Context(), sample.site, watcher.ID)
+		if err != nil || current.Initialized {
+			t.Fatalf("%s phone import unexpectedly established the scheduled baseline: %v", sample.site, err)
+		}
+	}
+	discoveries = call("GET", mobile+"products", "", "", nil, 200, "200", token)
+	if err := json.Unmarshal(discoveries.Body.Bytes(), &products); err != nil || len(products.Data) != 6 || len(mail.messages) != mailBeforePhone {
+		t.Fatalf("phone results should include one item per site without email: %s", discoveries.Body)
+	}
+	optedInTasks = call("GET", mobile+"tasks?phoneSearch=Yahoo&phoneSearch=Mercari&phoneSearch=Mandarake&phoneSearch=YahooFleamarket&phoneSearch=Xianyu",
+		"", "", nil, 200, "200", token)
+	if err := json.Unmarshal(optedInTasks.Body.Bytes(), &optedIn); err != nil || len(optedIn.Data) != 6 {
+		t.Fatalf("unexpected all-site phone tasks: %s", optedInTasks.Body)
+	}
+	for _, group := range optedIn.Data {
+		for _, task := range group.Tasks {
+			if !task.PhoneSearch {
+				t.Fatalf("%s phone support disappeared from opted-in tasks", group.Site)
+			}
+		}
+	}
 	grantPath := updatePath + "apk/" + releaseHash
 	granted := call("GET", grantPath, "", "", nil, 200, "", token)
 	var grant apkGrant

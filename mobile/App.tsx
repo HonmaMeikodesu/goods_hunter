@@ -17,6 +17,7 @@ const waiting = require('./assets/menma/waiting.png');
 type PhoneSearchResult = { pageUrl: string; items: string; diagnosticReport?: string };
 const phoneSearch: { search(url: string): Promise<PhoneSearchResult | null> } | undefined =
   Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
+const taskRoute = phoneSearch ? 'tasks?' + Object.keys(sites).map(site => 'phoneSearch=' + site).join('&') : 'tasks';
 
 const ink = '#222D25';
 const muted = '#58665C';
@@ -135,7 +136,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const refreshTasks = useCallback(async () => {
     const id = ++tasksRequestID.current;
     try {
-      const groups = await request<SiteTasks[]>(session, 'tasks');
+      const groups = await request<SiteTasks[]>(session, taskRoute);
       if (tasksRequestID.current !== id) return;
       setTaskGroups(groups);
       setTasksError('');
@@ -198,7 +199,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     }
   }
 
-  async function searchOnPhone(task: SearchTask) {
+  async function searchOnPhone(site: Site, task: SearchTask) {
     if (busy.current || !state?.active || !task.searchUrl || !phoneSearch) return;
     busy.current = true;
     setWorking(true);
@@ -212,13 +213,14 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       if (!result) return;
       diagnosticReport = result.diagnosticReport;
       const body = {
+        ...(site === 'Surugaya' ? {} : { site }),
         taskId: task.id, pageUrl: result.pageUrl, items: JSON.parse(result.items),
       };
       uploadStarted = true;
       if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
       const { found } = await request<{ found: number }>(session, 'phone-search', body);
       if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　服务端已确认`);
-      setNotice(found ? `手机读到 ${found} 件商品，已同步。` : '骏河屋这一页没有匹配商品。');
+      setNotice(found ? `手机读到 ${found} 件商品，已同步。` : `${sites[site]}这一页没有匹配商品。`);
       await refresh();
     } catch (cause) {
       const report = diagnosticReport && `${diagnosticReport}\n上传　${uploadStarted ? '已发起，未取得成功回执' : '未发起'}`;
@@ -271,7 +273,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         {siteRows.length ? <View style={styles.siteList}>
           {siteRows.map(row => <SiteRow key={row.site} {...row} tasksLoading={!taskGroups && !tasksError}
             canRetry={state.active && !working} onRetry={site => void act('scan', { site })} onError={showError}
-            onPhoneSearch={state.active && phoneSearch ? task => void searchOnPhone(task) : undefined} working={working} />)}
+            onPhoneSearch={state.active && phoneSearch ? task => void searchOnPhone(row.site, task) : undefined} working={working} />)}
         </View> : null}
         {tasksError ? <Text accessibilityRole="alert" style={styles.error}>{tasksError}</Text> : null}
       </> : error ? <Action label="重新连接" onPress={() => void Promise.all([refresh(), refreshTasks()])} /> : <ActivityIndicator color={green} />}

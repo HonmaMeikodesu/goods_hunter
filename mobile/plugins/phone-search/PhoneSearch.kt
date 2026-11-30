@@ -48,33 +48,84 @@ private const val ITEMS = "items"
 private const val DIAGNOSTIC_REPORT = "diagnosticReport"
 private const val MODULE_NAME = "GoodsHunterPhoneSearch"
 
-private fun allowedPage(url: Uri) = url.scheme == "https" && url.host == "www.suruga-ya.jp" &&
-  url.userInfo == null && (url.port == -1 || url.port == 443)
+private enum class PhoneSite(
+  val displayName: String,
+  val searchHost: String,
+  val searchPath: String,
+  val searchDefaults: Map<String, String>,
+  val searchCheckLabels: Map<String, String>,
+  val navigationHosts: Set<String> = emptySet(),
+) {
+  SURUGAYA(
+    "骏河屋", "www.suruga-ya.jp", "/search",
+    mapOf("search_word" to "", "category" to "", "page" to "1", "adult_s" to "2", "is_marketplace" to "", "rankBy" to ""),
+    mapOf("search_word" to "关键词", "rankBy" to "排序", "inStock" to "缺货", "is_marketplace" to "展示优先",
+      "page" to "分页", "category" to "分类", "adult_s" to "成人筛选"),
+  ),
+  YAHOO(
+    "Yahoo! オークション", "auctions.yahoo.co.jp", "/search/search",
+    mapOf("p" to "", "auccat" to "", "b" to "1", "n" to "50", "s1" to "", "o1" to ""),
+    mapOf("p" to "关键词", "auccat" to "分类", "b" to "起始条目", "n" to "每页条数", "s1" to "排序", "o1" to "排序方向"),
+    setOf("page.auctions.yahoo.co.jp", "login.yahoo.co.jp"),
+  ),
+  MERCARI(
+    "Mercari", "jp.mercari.com", "/search",
+    mapOf("keyword" to "", "sort" to "", "order" to "", "page_token" to ""),
+    mapOf("keyword" to "关键词", "sort" to "排序", "order" to "排序方向", "page_token" to "分页"),
+  ),
+  MANDARAKE(
+    "Mandarake", "order.mandarake.co.jp", "/order/listPage/list",
+    mapOf("keyword" to "", "page" to "1"),
+    mapOf("keyword" to "关键词", "page" to "分页"),
+  ),
+  YAHOO_FLEAMARKET(
+    "Yahoo! フリマ", "paypayfleamarket.yahoo.co.jp", "/search",
+    mapOf("withSpeller" to "", "sort" to "", "order" to "", "open" to "", "page" to "1"),
+    mapOf("withSpeller" to "关键词补正", "sort" to "排序", "order" to "排序方向", "open" to "出售状态", "page" to "分页"),
+    setOf("login.yahoo.co.jp"),
+  ),
+  XIANYU(
+    "闲鱼", "www.goofish.com", "/search",
+    mapOf("q" to "", "page" to "1"),
+    mapOf("q" to "关键词", "page" to "分页"),
+    setOf("passport.goofish.com"),
+  );
 
-private fun searchPage(url: Uri) = allowedPage(url) && url.path?.trimEnd('/') == "/search"
+  fun allowedPage(url: Uri) = url.scheme == "https" && url.userInfo == null && (url.port == -1 || url.port == 443) &&
+    (url.host == searchHost || url.host?.let(navigationHosts::contains) == true)
 
-private val searchDefaults = mapOf(
-  "search_word" to "", "category" to "", "page" to "1", "adult_s" to "2", "is_marketplace" to "", "rankBy" to "",
-)
+  fun searchPage(url: Uri): Boolean {
+    if (!allowedPage(url) || url.host != searchHost) return false
+    val path = url.encodedPath?.trimEnd('/') ?: return false
+    if (this != YAHOO_FLEAMARKET) return path == searchPath
+    val prefix = "$searchPath/"
+    val keyword = path.removePrefix(prefix)
+    return path.startsWith(prefix) && keyword.isNotEmpty() && '/' !in keyword
+  }
+}
 
-private val searchCheckLabels = mapOf(
-  "search_word" to "关键词", "rankBy" to "排序", "inStock" to "缺货", "is_marketplace" to "展示优先",
-  "page" to "分页", "category" to "分类", "adult_s" to "成人筛选",
-)
+private fun sameSearchPath(expected: Uri, actual: Uri) =
+  expected.encodedPath?.trimEnd('/') == actual.encodedPath?.trimEnd('/')
+
+private fun phoneSite(url: String): PhoneSite? {
+  if (url.length > MAX_SEARCH_URL_CHARS) return null
+  val uri = Uri.parse(url)
+  return PhoneSite.entries.firstOrNull { it.searchPage(uri) }
+}
 
 private val knownSortValues = setOf(
   "relavancy(int)", "price:ascending", "price:descending", "modificationTime:descending",
   "release_date(int):ascending", "release_date(int):descending",
 )
-private val numericSearchValue = Regex("[0-9]{1,9}")
+private val numericSearchValue = Regex("[0-9]{1,10}")
 
-private fun searchValue(url: Uri, key: String): String? =
-  url.getQueryParameter(key) ?: searchDefaults[key]
+private fun searchValue(site: PhoneSite, url: Uri, key: String): String? =
+  url.getQueryParameter(key) ?: site.searchDefaults[key]
 
-private fun searchMismatch(expected: Uri, actual: Uri, key: String): String? = when {
+private fun searchMismatch(site: PhoneSite, expected: Uri, actual: Uri, key: String): String? = when {
   // Keep the installed app's comparison. The plural getter is only used to count occurrences.
   actual.getQueryParameters(key).size > 1 -> "页面参数重复"
-  searchValue(expected, key) != searchValue(actual, key) -> "归一化值不同"
+  searchValue(site, expected, key) != searchValue(site, actual, key) -> "归一化值不同"
   else -> null
 }
 
@@ -86,14 +137,14 @@ private fun decodeQueryComponent(value: String): String? = try {
 
 private data class EncodedSearchField(val name: String, val value: String)
 
-private fun searchCheckParameters(url: Uri): Map<String, List<EncodedSearchField>> =
+private fun searchCheckParameters(site: PhoneSite, url: Uri): Map<String, List<EncodedSearchField>> =
   url.encodedQuery.orEmpty().splitToSequence('&').mapNotNull { field ->
     val encodedKey = field.substringBefore('=')
     val key = decodeQueryComponent(encodedKey)
-    if (key == null || key !in searchCheckLabels) null else key to EncodedSearchField(encodedKey, field.substringAfter('=', ""))
+    if (key == null || key !in site.searchCheckLabels) null else key to EncodedSearchField(encodedKey, field.substringAfter('=', ""))
   }.groupBy({ it.first }, { it.second })
 
-private fun searchCheckReport(startURL: String, pageURL: String): String = buildString {
+private fun searchCheckReport(site: PhoneSite, startURL: String, pageURL: String): String = buildString {
   appendLine("页面加载完成 · App 内网页")
   appendLine("地址长度　任务 ${startURL.length} · 页面 ${pageURL.length}")
   if (pageURL.length > MAX_SEARCH_URL_CHARS) {
@@ -102,18 +153,22 @@ private fun searchCheckReport(startURL: String, pageURL: String): String = build
   }
   val expected = Uri.parse(startURL)
   val actual = Uri.parse(pageURL)
-  if (!searchPage(actual)) {
+  if (!site.searchPage(actual)) {
     append("未通过：页面来源或路径不符")
     return@buildString
   }
+  if (!sameSearchPath(expected, actual)) {
+    append("未通过：关键词路径与任务不一致")
+    return@buildString
+  }
 
-  val expectedFields = searchCheckParameters(expected)
-  val actualFields = searchCheckParameters(actual)
-  val firstMismatch = searchDefaults.keys.firstOrNull { searchMismatch(expected, actual, it) != null }
+  val expectedFields = searchCheckParameters(site, expected)
+  val actualFields = searchCheckParameters(site, actual)
+  val firstMismatch = site.searchDefaults.keys.firstOrNull { searchMismatch(site, expected, actual, it) != null }
   if (firstMismatch == null) {
     appendLine("通过")
   } else {
-    appendLine("未通过：${searchCheckLabels.getValue(firstMismatch)} · ${searchMismatch(expected, actual, firstMismatch)}")
+    appendLine("未通过：${site.searchCheckLabels.getValue(firstMismatch)} · ${searchMismatch(site, expected, actual, firstMismatch)}")
   }
 
   val hiddenValues = mutableMapOf<String, Int>()
@@ -124,7 +179,12 @@ private fun searchCheckReport(startURL: String, pageURL: String): String = build
       "rankBy" -> value in knownSortValues
       "inStock" -> value.equals("On", ignoreCase = true) || value.equals("Off", ignoreCase = true)
       "is_marketplace" -> value == "0" || value == "1"
-      "page", "category", "adult_s" -> numericSearchValue.matches(value)
+      "page", "category", "adult_s", "auccat", "b", "n" -> numericSearchValue.matches(value)
+      "s1" -> value == "new"
+      "o1" -> value == "d"
+      "sort" -> value == "created_at" || value == "openTime"
+      "order" -> value == "desc"
+      "withSpeller", "open" -> value == "0" || value == "1"
       else -> false
     }
     if (visible) return encoded ?: value
@@ -147,14 +207,14 @@ private fun searchCheckReport(startURL: String, pageURL: String): String = build
     return if (encoding.isEmpty()) value else "$value · ${encoding.joinToString(" ")}"
   }
 
-  for ((key, label) in searchCheckLabels) {
-    val status = if (key in searchDefaults) searchMismatch(expected, actual, key) ?: "一致" else "仅记录"
+  for ((key, label) in site.searchCheckLabels) {
+    val status = if (key in site.searchDefaults) searchMismatch(site, expected, actual, key) ?: "一致" else "仅记录"
     val expectedRaw = rawValue(key, expectedFields[key].orEmpty())
     val actualRaw = rawValue(key, actualFields[key].orEmpty())
     appendLine()
     appendLine("$label $key · $status")
-    appendLine("任务　$expectedRaw → ${safeValue(key, searchValue(expected, key))}")
-    appendLine("页面　$actualRaw → ${safeValue(key, searchValue(actual, key))}")
+    appendLine("任务　$expectedRaw → ${safeValue(key, searchValue(site, expected, key))}")
+    appendLine("页面　$actualRaw → ${safeValue(key, searchValue(site, actual, key))}")
   }
   append("每行依次显示地址中的值和解码后的值。缺省字段使用默认值。")
 }
@@ -164,6 +224,8 @@ private val extractionFailures = mapOf(
   "no-cards" to "未匹配到可见商品卡片",
   "too-many-cards" to "可见商品卡片超过上限",
   "invalid-cards" to "商品名称或详情链接无效",
+  "invalid-prices" to "未读取到有效的商品价格",
+  "invalid-search-state" to "结果页状态或页码与当前任务不一致",
   "script-error" to "读取脚本异常",
   "too-large" to "商品回包超过长度上限",
 )
@@ -201,7 +263,7 @@ private val idMarkLabels = mapOf(
 )
 
 private val structureLabel = Regex("[A-Za-z…][A-Za-z0-9_…-]{0,39}")
-private val structurePath = Regex("(?:/(?:smp|sp|mobile|product|products|detail|other|item|items|goods|search|\\{ID\\}(?:\\.(?:html|php))?)){1,8}")
+private val structurePath = Regex("(?:/(?:smp|sp|mobile|product|products|detail|other|item|items|goods|search|jp|auction|shops|order|detailPage|\\{ID\\}(?:\\.(?:html|php))?)){1,8}")
 
 private fun StringBuilder.appendRejectedLinks(report: JSONObject?) {
   val links = report?.optJSONArray("linkFailures") ?: return
@@ -250,6 +312,8 @@ private fun extractionSummary(outcome: String, report: JSONObject?): String = bu
   appendLine("结果容器存在　${flag("resultContainer")}")
   appendLine("候选卡片　${count("candidates")} · 可见 ${count("visibleCards")}")
   appendLine("名称无效　${count("invalidNames")} · 详情链接无效 ${count("invalidLinks")}")
+  if (report?.has("invalidPrices") == true) appendLine("价格无效　${count("invalidPrices")}")
+  if (report?.has("skippedCards") == true) appendLine("已略过卡片　${count("skippedCards")}")
   append("商品回包字符数　${count("payloadChars")} · 上限 $MAX_RESULT_CHARS")
   appendRejectedLinks(report)
 }
@@ -303,8 +367,9 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
 
   @ReactMethod
   fun search(url: String, promise: Promise) {
-    if (url.length > MAX_SEARCH_URL_CHARS || !searchPage(Uri.parse(url))) {
-      promise.reject("phone_search_url", "骏河屋搜索链接无效。")
+    val site = phoneSite(url)
+    if (site == null) {
+      promise.reject("phone_search_url", "搜索链接无效。")
       return
     }
     UiThreadUtil.runOnUiThread {
@@ -319,7 +384,7 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
         activity.startActivityForResult(intent, REQUEST_PHONE_SEARCH)
       } catch (error: RuntimeException) {
         pending.compareAndSet(promise, null)
-        promise.reject("phone_search_start", "无法打开骏河屋搜索页。", error)
+        promise.reject("phone_search_start", "无法打开${site.displayName}搜索页。", error)
       }
     }
   }
@@ -342,6 +407,7 @@ class PhoneSearchActivity : Activity() {
   private lateinit var extract: Button
   private lateinit var searchCheck: Button
   private lateinit var startURL: String
+  private lateinit var site: PhoneSite
   private lateinit var script: String
   private var addressReport: String? = null
   private var latestExtraction: String? = null
@@ -352,11 +418,13 @@ class PhoneSearchActivity : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     startURL = intent.getStringExtra(SEARCH_URL).orEmpty()
-    if (startURL.length > MAX_SEARCH_URL_CHARS || !searchPage(Uri.parse(startURL))) {
+    val selectedSite = phoneSite(startURL)
+    if (selectedSite == null) {
       finish()
       return
     }
-    script = assets.open("surugaya-results.js").bufferedReader().use { it.readText().trim() }
+    site = selectedSite
+    script = assets.open("search-results.js").bufferedReader().use { it.readText().trim() }
     browser = WebView(this)
     val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -380,7 +448,7 @@ class PhoneSearchActivity : Activity() {
     }
     actions.addView(extract)
     root.addView(actions)
-    message = TextView(this).apply { text = "正在打开骏河屋搜索页…" }
+    message = TextView(this).apply { text = "正在打开${site.displayName}搜索页…" }
     root.addView(message)
     searchCheck = Button(this).apply {
       text = "查看搜索校验"
@@ -422,8 +490,8 @@ class PhoneSearchActivity : Activity() {
     }
     browser.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        if (!request.isForMainFrame || allowedPage(request.url)) return false
-        message.text = "该链接会离开骏河屋，可返回任务使用「去原站搜索」。"
+        if (!request.isForMainFrame || site.allowedPage(request.url)) return false
+        message.text = "该链接会离开${site.displayName}，可返回任务使用「去原站搜索」。"
         return true
       }
 
@@ -440,7 +508,7 @@ class PhoneSearchActivity : Activity() {
 
       override fun onPageFinished(view: WebView, url: String) {
         if (isFinishing || loadFailed || url != view.url || !extract.isEnabled) return
-        addressReport = searchCheckReport(startURL, url)
+        addressReport = searchCheckReport(site, startURL, url)
         searchCheck.visibility = View.VISIBLE
         if (!matchesSavedSearch(url)) {
           showPageMismatch(url)
@@ -463,7 +531,7 @@ class PhoneSearchActivity : Activity() {
     }
   }
 
-  private fun failLoading(reason: String = "骏河屋页面加载失败，可点「回到搜索」重试。") {
+  private fun failLoading(reason: String = "${site.displayName}页面加载失败，可点「回到搜索」重试。") {
     loadFailed = true
     if (structurePage != null) {
       stopStructurePicking()
@@ -513,7 +581,7 @@ class PhoneSearchActivity : Activity() {
     val generation = navigation
     message.text = "正在读取商品结构…"
     try {
-      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$point)") { raw ->
+      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$point,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
         extract.isEnabled = true
         if (loadFailed || browser.url != page) {
@@ -543,7 +611,7 @@ class PhoneSearchActivity : Activity() {
   }
 
   private fun showPageMismatch(url: String) {
-    message.text = if (searchPage(Uri.parse(url))) {
+    message.text = if (site.searchPage(Uri.parse(url))) {
       "当前搜索条件与任务不一致，请点「回到搜索」。"
     } else {
       "请在网页内完成验证或登录，再点「回到搜索」。"
@@ -553,9 +621,9 @@ class PhoneSearchActivity : Activity() {
   private fun matchesSavedSearch(url: String): Boolean {
     if (url.length > MAX_SEARCH_URL_CHARS) return false
     val current = Uri.parse(url)
-    if (!searchPage(current)) return false
+    if (!site.searchPage(current)) return false
     val expected = Uri.parse(startURL)
-    return searchDefaults.keys.none { searchMismatch(expected, current, it) != null }
+    return sameSearchPath(expected, current) && site.searchDefaults.keys.none { searchMismatch(site, expected, current, it) != null }
   }
 
   private fun recordExtractionFailure(outcome: String, report: JSONObject? = null) {
@@ -585,7 +653,7 @@ class PhoneSearchActivity : Activity() {
     message.text = "正在读取商品…"
     val generation = navigation
     try {
-      browser.evaluateJavascript("$script($MAX_RESULT_CHARS)") { raw ->
+      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,null,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
         extract.isEnabled = true
         val current = browser.url.orEmpty()
@@ -637,7 +705,7 @@ class PhoneSearchActivity : Activity() {
       return
     }
     setResult(RESULT_OK, Intent()
-      .putExtra(PAGE_URL, startURL)
+      .putExtra(PAGE_URL, if (site == PhoneSite.SURUGAYA) startURL else documentURL)
       .putExtra(ITEMS, items.toString())
       .putExtra(DIAGNOSTIC_REPORT, extractionSummary("读取通过 · ${items.length()} 件", report)))
     finish()

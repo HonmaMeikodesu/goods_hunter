@@ -12,6 +12,16 @@ import (
 
 // AcceptSearch records app discoveries and returns items due for email delivery.
 func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item, manual bool) ([]model.Item, error) {
+	return s.acceptSearch(ctx, w, search, items, manual, false)
+}
+
+// AcceptPhoneResults records a single page without completing the scheduled baseline.
+func (s *Store) AcceptPhoneResults(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item) error {
+	_, err := s.acceptSearch(ctx, w, search, items, false, true)
+	return err
+}
+
+func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item, manual, phone bool) ([]model.Item, error) {
 	var pending []model.Item
 	table := tables[w.Site]
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
@@ -25,12 +35,21 @@ func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.
 		if current.Owner != w.Owner || current.Condition != w.Condition {
 			return nil
 		}
+		if phone {
+			active, err := activeMode(ctx, tx, w.Owner)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return problem.ActiveModeOff
+			}
+		}
 		seen, err := existingIDs(ctx, tx, table, w.ID, items)
 		if err != nil {
 			return err
 		}
 		if table.baseline {
-			pending, err = acceptBaselineSearch(ctx, tx, current, search, items, seen)
+			pending, err = acceptBaselineSearch(ctx, tx, current, search, items, seen, !phone)
 		} else {
 			for _, item := range items {
 				if !seen[item.ID] {
@@ -41,7 +60,7 @@ func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.
 		if err != nil || len(pending) == 0 {
 			return err
 		}
-		if !manual {
+		if !manual && !phone {
 			active, err := activeMode(ctx, tx, w.Owner)
 			if err != nil || !active {
 				return err
@@ -59,7 +78,7 @@ func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.
 	return pending, err
 }
 
-func acceptBaselineSearch(ctx context.Context, tx *sql.Tx, w model.Watcher, search model.Condition, items []model.Item, seen map[string]bool) ([]model.Item, error) {
+func acceptBaselineSearch(ctx context.Context, tx *sql.Tx, w model.Watcher, search model.Condition, items []model.Item, seen map[string]bool, initialize bool) ([]model.Item, error) {
 	for _, item := range items {
 		if !seen[item.ID] {
 			if err := insertItem(ctx, tx, w, item, w.Initialized || search.NotifyExisting); err != nil {
@@ -74,7 +93,7 @@ func acceptBaselineSearch(ctx context.Context, tx *sql.Tx, w model.Watcher, sear
 			}
 		}
 	}
-	if !w.Initialized {
+	if initialize && !w.Initialized {
 		if _, err := tx.ExecContext(ctx, "UPDATE "+tables[w.Site].watchers+" SET initialized=1 WHERE hunterInstanceId=?", w.ID); err != nil {
 			return nil, err
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,6 +134,7 @@ func (s *server) mobileTasks(r *http.Request, owner string) (any, error) {
 	if err != nil {
 		s.logger.Warn("Could not read yesterday's search scan counts", "error", err)
 	}
+	phoneSearchSites := r.URL.Query()["phoneSearch"]
 	groups := make([]mobileSiteTasks, 0, len(model.Sites))
 	indices := make(map[model.Site]int, len(model.Sites))
 	for _, watcher := range watchers {
@@ -154,11 +156,12 @@ func (s *server) mobileTasks(r *http.Request, owner string) (any, error) {
 		if condition, err := model.ReadCondition(watcher.Site, watcher.Condition); err == nil {
 			task.Keyword = condition.Keyword
 			task.SearchURL = market.SearchURL(watcher.Site, condition)
+			task.PhoneSearch = task.SearchURL != "" && market.SupportsPhoneSearch(watcher.Site) &&
+				(watcher.Site == model.Surugaya || slices.Contains(phoneSearchSites, string(watcher.Site)))
 			switch watcher.Site {
 			case model.Surugaya:
 				task.AdultMode = condition.AdultMode
 				task.AdultOnly = task.AdultMode && condition.AdultOnly
-				task.PhoneSearch = task.SearchURL != ""
 			case model.Yahoo:
 				task.IncludesAdultCategory, task.AdultOnly = market.YahooAdultCategory(condition.Category)
 				task.AdultMode = task.AdultOnly
@@ -191,13 +194,17 @@ func (s *server) mobileScan(r *http.Request, owner string) (any, error) {
 func (s *server) mobilePhoneSearch(r *http.Request, owner string) (any, error) {
 	r.Body = http.MaxBytesReader(nil, r.Body, 384*1024)
 	var input struct {
-		TaskID string `json:"taskId"`
+		TaskID string     `json:"taskId"`
+		Site   model.Site `json:"site"`
 		market.PhoneSearchPage
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		return nil, err
 	}
-	found, err := s.hunters.AcceptPhoneSearch(r.Context(), owner, input.TaskID, input.PhoneSearchPage)
+	if input.Site == "" {
+		input.Site = model.Surugaya
+	}
+	found, err := s.hunters.AcceptPhoneSearch(r.Context(), owner, input.Site, input.TaskID, input.PhoneSearchPage)
 	return map[string]int{"found": found}, err
 }
 

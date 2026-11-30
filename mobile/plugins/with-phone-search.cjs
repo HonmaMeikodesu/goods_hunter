@@ -29,7 +29,7 @@ module.exports = config => {
     await mkdir(destination, { recursive: true });
     await mkdir(assets, { recursive: true });
     await copyFile(path.join(source, 'PhoneSearch.kt'), path.join(destination, 'PhoneSearch.kt'));
-    await copyFile(path.join(source, 'surugaya-results.js'), path.join(assets, 'surugaya-results.js'));
+    await copyFile(path.join(source, 'search-results.js'), path.join(assets, 'search-results.js'));
     return mod;
   }]);
 };

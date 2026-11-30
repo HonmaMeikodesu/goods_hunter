@@ -235,6 +235,80 @@ func TestSurugayaSearchParsesPageWithShopOffers(t *testing.T) {
 	}
 }
 
+func TestYahooPhoneSearchFirstPage(t *testing.T) {
+	saved := condition(t, model.Yahoo, `{"keyword":"テスト 版+箱","category":26146,"epoch":3}`)
+	pageURL, err := url.Parse(SearchURL(model.Yahoo, saved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := pageURL.Query()
+	query.Del("b")
+	query.Del("n")
+	pageURL.RawQuery = query.Encode()
+	base := PhoneSearchPage{PageURL: pageURL.String(), Items: []PhoneSearchItem{
+		{Href: "/jp/auction/Sample123", Name: " Sample auction ", Price: "1001", BuyNow: "1500", BidCount: "3",
+			Image: "https://auc-pctr.c.yimg.jp/sample.jpg"},
+		{Href: "https://page.auctions.yahoo.co.jp/jp/auction/Sample123", Name: " Sample auction ", Price: "1001",
+			BuyNow: "1500", BidCount: "3", Image: "https://auc-pctr.c.yimg.jp/sample.jpg"},
+		{Href: "/auction/Sample456", Name: "Buy now", BuyNow: "500", Image: "https://example.test/image.jpg"},
+	}}
+	items, err := YahooPhoneItems(saved, base)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("Yahoo phone items = %d, %v", len(items), err)
+	}
+	auction, fixedPrice := items[0], items[1]
+	if auction.ID != "Sample123" || auction.URL != "https://page.auctions.yahoo.co.jp/jp/auction/Sample123" ||
+		auction.Name != "Sample auction" || auction.Amount != 1001 || auction.BuyNow == nil || *auction.BuyNow != 1500 ||
+		auction.BidCount == nil || *auction.BidCount != 3 || auction.Image != "https://auc-pctr.c.yimg.jp/sample.jpg" ||
+		fixedPrice.ID != "Sample456" || fixedPrice.Amount != 500 || fixedPrice.Image != "" {
+		t.Fatalf("unexpected Yahoo items: %+v", items)
+	}
+	for key, value := range map[string]string{"b": "51", "p": "other", "auccat": "26084", "s1": "other", "o1": "a", "n": "20"} {
+		page := base
+		changed := *pageURL
+		parameters := changed.Query()
+		parameters.Set(key, value)
+		changed.RawQuery = parameters.Encode()
+		page.PageURL = changed.String()
+		if _, err := YahooPhoneItems(saved, page); err != TargetMismatch {
+			t.Errorf("changed Yahoo search parameter %q: got %v, want TargetMismatch", key, err)
+		}
+	}
+	duplicate := base
+	duplicate.PageURL += "&b=1&b=1"
+	if _, err := YahooPhoneItems(saved, duplicate); err != TargetMismatch {
+		t.Fatalf("duplicate Yahoo page offset: got %v, want TargetMismatch", err)
+	}
+	login := base
+	login.PageURL = "https://login.yahoo.co.jp/config/login"
+	if _, err := YahooPhoneItems(saved, login); err != TargetMismatch {
+		t.Fatalf("Yahoo login page: got %v, want TargetMismatch", err)
+	}
+}
+
+func TestYahooPhoneRejectsInvalidListings(t *testing.T) {
+	saved := condition(t, model.Yahoo, `{"keyword":"sample"}`)
+	page := PhoneSearchPage{PageURL: SearchURL(model.Yahoo, saved)}
+	for _, item := range []PhoneSearchItem{
+		{Href: "https://paypayfleamarket.yahoo.co.jp/item/z123", Name: "Fleamarket item", Price: "100"},
+		{Href: "https://example.test/jp/auction/a123", Name: "External auction", Price: "100"},
+		{Href: "http://auctions.yahoo.co.jp/jp/auction/a123", Name: "Insecure auction", Price: "100"},
+		{Href: "/jp/auction/a123/other", Name: "Other page", Price: "100"},
+		{Href: "/jp/auction/a123", Name: "Unpriced auction"},
+		{Href: "/jp/auction/a123", Name: "Out-of-range price", Price: "2147483648"},
+		{Href: "/jp/auction/a123", Name: "Invalid bid count", Price: "100", BidCount: "-1"},
+	} {
+		page.Items = []PhoneSearchItem{item}
+		if _, err := YahooPhoneItems(saved, page); err != InvalidItems {
+			t.Errorf("%s: got %v, want InvalidItems", item.Name, err)
+		}
+	}
+	page.Items = []PhoneSearchItem{}
+	if items, err := YahooPhoneItems(saved, page); err != nil || len(items) != 0 {
+		t.Fatalf("verified empty Yahoo page: got %d items, %v", len(items), err)
+	}
+}
+
 func TestSearchHTMLFixtures(t *testing.T) {
 	for _, tc := range []struct {
 		name, fixture string
