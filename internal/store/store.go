@@ -53,8 +53,7 @@ func (s *Store) Close() error { return s.db.Close() }
 //go:embed schema.sql
 var schema string
 
-// InitSchema creates missing tables. Running the application against an
-// existing TypeORM database requires no DDL permissions.
+// InitSchema prepares the schema. Starting the application requires no DDL permissions.
 func (s *Store) InitSchema(ctx context.Context) error {
 	for i, statement := range strings.Split(schema, ";") {
 		if statement = strings.TrimSpace(statement); statement == "" {
@@ -64,7 +63,26 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			return fmt.Errorf("schema statement %d: %w", i+1, err)
 		}
 	}
+	if err := s.addScanWatcherID(ctx); err != nil {
+		return fmt.Errorf("add search scan watcher ID: %w", err)
+	}
 	return nil
+}
+
+func (s *Store) addScanWatcherID(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, "SELECT watcherId FROM search_scan_record LIMIT 0")
+	if err == nil {
+		return rows.Close()
+	}
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1054 { // Unknown column.
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "ALTER TABLE search_scan_record ADD COLUMN watcherId varchar(255) NULL")
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1060 { // A concurrent initialization added the column.
+		return nil
+	}
+	return err
 }
 
 func (s *Store) Check(ctx context.Context) error {
@@ -74,7 +92,7 @@ func (s *Store) Check(ctx context.Context) error {
 	queries := []string{
 		"SELECT email,password FROM `user` LIMIT 0",
 		"SELECT userEmail,loginState,expiredAt FROM login_state LIMIT 0",
-		"SELECT site,outcome,completedAt FROM search_scan_record LIMIT 0",
+		"SELECT site,watcherId,outcome,completedAt FROM search_scan_record LIMIT 0",
 		"SELECT userEmail FROM active_search_mode LIMIT 0",
 		"SELECT id,userEmail,site,itemId,item,foundAt,viewed FROM active_search_product LIMIT 0",
 	}

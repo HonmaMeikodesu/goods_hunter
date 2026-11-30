@@ -81,10 +81,7 @@ func (s *Service) Restore(ctx context.Context) error {
 		}
 		s.schedule(j, schedule)
 	}
-	if _, err := s.cron.AddFunc("0 * * * *", func() { s.checkYahoo(s.ctx) }); err != nil {
-		return err
-	}
-	_, err = s.cron.AddFunc("0 22 * * *", func() { s.reportToday(s.ctx, time.Now()) })
+	_, err = s.cron.AddFunc("0 * * * *", func() { s.checkYahoo(s.ctx) })
 	return err
 }
 
@@ -297,7 +294,7 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 		return ctx.Err()
 	}
 	outcome := market.FailureOf(err)
-	if recordErr := s.db.RecordScan(ctx, w.Site, string(outcome), time.Now()); recordErr != nil {
+	if recordErr := s.db.RecordScan(ctx, w, string(outcome), time.Now()); recordErr != nil {
 		s.logger.Error("Could not record search scan", "site", w.Site, "outcome", outcome, "error", recordErr)
 	}
 	if err != nil {

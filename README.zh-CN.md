@@ -21,6 +21,8 @@ bin/goods-hunter
 
 升级到支持主动模式的版本时，先用新版二进制运行一次 `-init-db` 创建两张新表，再运行 `-check` 并切换版本。原有的账号、任务和商品记录可直接沿用。
 
+升级到支持 App 成功率的版本时，先用具备建表和改表权限的数据库账号运行新版 `-init-db`，为扫描记录加入任务 ID，再运行 `-check` 并切换版本。历史记录继续计入站点成功率。
+
 ## 配置
 
 Go 版默认从 `src/private/` 读取既有配置，可用 `GOODS_HUNTER_CONFIG_DIR` 指定其他绝对路径。
@@ -37,8 +39,8 @@ Go 版默认从 `src/private/` 读取既有配置，可用 `GOODS_HUNTER_CONFIG_
 
 ## 从 Midway 切换
 
-1. 使用数据库备份或副本运行 `bin/goods-hunter -check`，检查既有 MySQL 表、Redis 和任务配置。
-2. 停止旧应用，再让单个 Go 进程连接原有 MySQL 和 Redis。应用按北京时间调度，每天 22:00 汇总当天从 00:00 起的搜索扫描。
+1. 使用数据库备份或副本运行 `bin/goods-hunter -init-db`，再运行 `-check` 检查既有 MySQL 表、Redis 和任务配置。
+2. 停止旧应用，再让单个 Go 进程连接原有 MySQL 和 Redis。应用按北京时间调度，App 显示昨日搜索采集的成功率。
 3. 使用原账号登录，检查既有任务列表，再验证一轮采集和通知。Yahoo 托管会话继续由 [现有会话工具](doc/yahoo-session-setup.md) 刷新。
 
 回滚时先停止 Go 进程，再启动旧版本并连接同一数据库和 Redis。Go 版生成的待确认注册只保存密码摘要，回滚后这部分未完成注册需重新提交。发布 Go 程序仅需二进制文件和私有配置目录，部署前设置相应的绝对路径与进程环境。
@@ -51,7 +53,7 @@ go test ./...
 GOODS_HUNTER_TEST_COLLECTOR=../bypass-cloudflare ./scripts/test-integration.sh
 ```
 
-集成脚本使用本机已有的 MySQL、Redis 和可选 FC 镜像。它在临时库中测试账号、任务、SMTP 重试前后的持久化状态和日报。可选的 FC 测试使用配套仓库的真实 HTTP 处理器和本地页面夹具。
+集成脚本使用本机已有的 MySQL、Redis 和可选 FC 镜像。它在临时库中测试账号、任务、SMTP 重试前后的持久化状态和昨日采集统计。可选的 FC 测试使用配套仓库的真实 HTTP 处理器和本地页面夹具。
 
 - [Yahoo!フリマ接入及任务示例](doc/yahoo-fleamarket-setup.md)
 - [闲鱼接入及任务示例](doc/xianyu-setup.md)

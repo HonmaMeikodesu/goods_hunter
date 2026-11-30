@@ -202,30 +202,54 @@ func resolveSearchItems(ctx context.Context, tx *sql.Tx, w model.Watcher, items 
 }
 
 type ScanCount struct {
-	Site    model.Site
-	Outcome string
-	Count   int
+	Total     int
+	Succeeded int
 }
 
-func (s *Store) RecordScan(ctx context.Context, site model.Site, outcome string, completedAt time.Time) error {
-	_, err := s.db.ExecContext(ctx, "INSERT INTO search_scan_record(site,outcome,completedAt) VALUES (?,?,?)", site, outcome, completedAt)
+func (c ScanCount) SuccessRate() *float64 {
+	if c.Total == 0 {
+		return nil
+	}
+	rate := float64(c.Succeeded) * 100 / float64(c.Total)
+	return &rate
+}
+
+type SiteScanCounts struct {
+	Overall ScanCount
+	Tasks   map[string]ScanCount
+}
+
+func (s *Store) RecordScan(ctx context.Context, watcher model.Watcher, outcome string, completedAt time.Time) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO search_scan_record(site,watcherId,outcome,completedAt) VALUES (?,?,?,?)",
+		watcher.Site, watcher.ID, outcome, completedAt.Truncate(time.Millisecond))
 	return err
 }
 
-func (s *Store) ScanCounts(ctx context.Context, start, end time.Time) ([]ScanCount, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT site,outcome,COUNT(*) FROM search_scan_record"+
-		" WHERE completedAt>=? AND completedAt<? GROUP BY site,outcome", start, end)
+func (s *Store) ScanCounts(ctx context.Context, start, end time.Time) (map[model.Site]SiteScanCounts, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT site,watcherId,COUNT(*),COUNT(CASE WHEN outcome='VALID' THEN 1 END)"+
+		" FROM search_scan_record WHERE completedAt>=? AND completedAt<? GROUP BY site,watcherId", start, end)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var counts []ScanCount
+	counts := make(map[model.Site]SiteScanCounts)
 	for rows.Next() {
+		var site model.Site
+		var watcherID sql.NullString
 		var count ScanCount
-		if err := rows.Scan(&count.Site, &count.Outcome, &count.Count); err != nil {
+		if err := rows.Scan(&site, &watcherID, &count.Total, &count.Succeeded); err != nil {
 			return nil, err
 		}
-		counts = append(counts, count)
+		group := counts[site]
+		group.Overall.Total += count.Total
+		group.Overall.Succeeded += count.Succeeded
+		if watcherID.Valid {
+			if group.Tasks == nil {
+				group.Tasks = make(map[string]ScanCount)
+			}
+			group.Tasks[watcherID.String] = count
+		}
+		counts[site] = group
 	}
 	return counts, rows.Err()
 }

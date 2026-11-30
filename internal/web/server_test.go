@@ -242,6 +242,42 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		groups.Data[1].Site != model.Surugaya || !groups.Data[1].AdultModeSupported || len(groups.Data[1].Tasks) != 2 {
 		t.Fatalf("unexpected mobile tasks: %s", tasks.Body)
 	}
+	ownTask := model.Watcher{Site: model.Yahoo, ID: groups.Data[0].Tasks[0].ID}
+	otherTask := model.Watcher{Site: model.Yahoo, ID: model.NewID(), Owner: newEmail,
+		Schedule: "0 0 31 12 *", Condition: `{"keyword":"another Yahoo task"}`}
+	if err := db.CreateWatcher(t.Context(), otherTask); err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Exec("DELETE FROM search_scan_record WHERE watcherId IN (?,?)", ownTask.ID, otherTask.ID)
+	now := time.Now().In(loc)
+	yesterday := time.Date(now.Year(), now.Month(), now.Day()-1, 12, 0, 0, 0, loc)
+	if err := db.RecordScan(t.Context(), ownTask, string(market.InvalidItems), yesterday); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordScan(t.Context(), otherTask, string(market.FailureOf(nil)), yesterday); err != nil {
+		t.Fatal(err)
+	}
+	stats := call("GET", mobile+"tasks", "", "", nil, 200, "200", token)
+	var withRates struct{ Data []mobileSiteTasks }
+	if err := json.Unmarshal(stats.Body.Bytes(), &withRates); err != nil || len(withRates.Data) != 2 ||
+		withRates.Data[0].YesterdaySuccessRate == nil || *withRates.Data[0].YesterdaySuccessRate != 50 ||
+		len(withRates.Data[0].Tasks) != 4 || withRates.Data[1].YesterdaySuccessRate != nil {
+		t.Fatalf("unexpected site success rates: %s", stats.Body)
+	}
+	for _, task := range withRates.Data[0].Tasks {
+		switch task.ID {
+		case otherTask.ID:
+			t.Fatal("another account's task was exposed")
+		case ownTask.ID:
+			if task.YesterdaySuccessRate == nil || *task.YesterdaySuccessRate != 0 {
+				t.Fatalf("failed task must show 0%%: %+v", task)
+			}
+		default:
+			if task.YesterdaySuccessRate != nil {
+				t.Fatalf("task without scans has a success rate: %+v", task)
+			}
+		}
+	}
 	wantYahoo := map[string]struct {
 		category      string
 		includesAdult bool

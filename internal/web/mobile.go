@@ -107,19 +107,21 @@ func (s *server) mobileState(r *http.Request, owner string) (any, error) {
 }
 
 type mobileSearchTask struct {
-	ID                    string `json:"id"`
-	Keyword               string `json:"keyword"`
-	SearchURL             string `json:"searchUrl,omitempty"`
-	AdultMode             bool   `json:"adultMode,omitempty"`
-	AdultOnly             bool   `json:"adultOnly,omitempty"`
-	IncludesAdultCategory bool   `json:"includesAdultCategory,omitempty"`
-	PhoneSearch           bool   `json:"phoneSearch,omitempty"`
+	ID                    string   `json:"id"`
+	Keyword               string   `json:"keyword"`
+	YesterdaySuccessRate  *float64 `json:"yesterdaySuccessRate"`
+	SearchURL             string   `json:"searchUrl,omitempty"`
+	AdultMode             bool     `json:"adultMode,omitempty"`
+	AdultOnly             bool     `json:"adultOnly,omitempty"`
+	IncludesAdultCategory bool     `json:"includesAdultCategory,omitempty"`
+	PhoneSearch           bool     `json:"phoneSearch,omitempty"`
 }
 
 type mobileSiteTasks struct {
-	Site               model.Site         `json:"site"`
-	AdultModeSupported bool               `json:"adultModeSupported"`
-	Tasks              []mobileSearchTask `json:"tasks"`
+	Site                 model.Site         `json:"site"`
+	AdultModeSupported   bool               `json:"adultModeSupported"`
+	YesterdaySuccessRate *float64           `json:"yesterdaySuccessRate"`
+	Tasks                []mobileSearchTask `json:"tasks"`
 }
 
 func (s *server) mobileTasks(r *http.Request, owner string) (any, error) {
@@ -127,20 +129,28 @@ func (s *server) mobileTasks(r *http.Request, owner string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	counts, err := s.hunters.YesterdayScanCounts(r.Context(), time.Now())
+	if err != nil {
+		s.logger.Warn("Could not read yesterday's search scan counts", "error", err)
+	}
 	groups := make([]mobileSiteTasks, 0, len(model.Sites))
 	indices := make(map[model.Site]int, len(model.Sites))
 	for _, watcher := range watchers {
 		if watcher.Site == model.Surveillance {
 			continue
 		}
+		siteCounts := counts[watcher.Site]
 		index, found := indices[watcher.Site]
 		if !found {
 			index = len(groups)
 			indices[watcher.Site] = index
-			groups = append(groups, mobileSiteTasks{Site: watcher.Site, AdultModeSupported: watcher.Site == model.Surugaya || watcher.Site == model.Yahoo})
+			groups = append(groups, mobileSiteTasks{
+				Site: watcher.Site, AdultModeSupported: watcher.Site == model.Surugaya || watcher.Site == model.Yahoo,
+				YesterdaySuccessRate: siteCounts.Overall.SuccessRate(),
+			})
 		}
 		group := &groups[index]
-		task := mobileSearchTask{ID: watcher.ID}
+		task := mobileSearchTask{ID: watcher.ID, YesterdaySuccessRate: siteCounts.Tasks[watcher.ID].SuccessRate()}
 		if condition, err := model.ReadCondition(watcher.Site, watcher.Condition); err == nil {
 			task.Keyword = condition.Keyword
 			task.SearchURL = market.SearchURL(watcher.Site, condition)

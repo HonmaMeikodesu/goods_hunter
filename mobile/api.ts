@@ -26,6 +26,7 @@ export type ActiveState = { active: boolean; sites: SiteStatus[] };
 export type SearchTask = {
   id: string;
   keyword: string;
+  yesterdaySuccessRate?: number | null;
   searchUrl?: string;
   adultMode?: boolean;
   adultOnly?: boolean;
@@ -33,7 +34,12 @@ export type SearchTask = {
   phoneSearch?: boolean;
 };
 
-export type SiteTasks = { site: Site; adultModeSupported: boolean; tasks: SearchTask[] };
+export type SiteTasks = {
+  site: Site;
+  adultModeSupported: boolean;
+  yesterdaySuccessRate?: number | null;
+  tasks: SearchTask[];
+};
 
 export type Product = {
   id: string;

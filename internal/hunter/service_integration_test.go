@@ -126,6 +126,11 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	}
 	run(model.Mercari, mercariID)
 	run(model.Mercari, mercariID)
+	var recorded int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM search_scan_record WHERE site=? AND watcherId=? AND outcome='VALID'",
+		model.Mercari, mercariID).Scan(&recorded); err != nil || recorded != 2 {
+		t.Fatalf("recorded %d Mercari scans for the task, want 2 (error %v)", recorded, err)
+	}
 	if len(sender.outbox) != 1 || strings.Contains(sender.outbox[0].HTML, "Already seen") ||
 		!strings.Contains(sender.outbox[0].HTML, "价格暂缺") {
 		t.Fatalf("legacy Mercari deduplication or rendering failed")
@@ -237,7 +242,8 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 		t.Fatal("single-item notifications were not delivered")
 	}
 
-	checkHealth(t, s, collector, sender, raw)
+	checkYahooAlert(t, s, collector, sender)
+	checkYesterdayScans(t, s, raw)
 	checkActiveSearch(t, s, collector, sender, owner, mercariID)
 }
 
@@ -363,46 +369,68 @@ func assertInitialized(t *testing.T, db *store.Store, w model.Watcher, want bool
 	}
 }
 
-func checkHealth(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, raw *sql.DB) {
+func checkYahooAlert(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender) {
 	t.Helper()
 	ctx := t.Context()
-	date := time.Date(2035, 7, 22, 22, 0, 0, 0, s.cfg.Location)
-	key := dailyReportPrefix + date.Format(time.DateOnly)
-	if err := s.cache.Del(ctx, key, yahooAlertKey).Err(); err != nil {
+	if err := s.cache.Del(ctx, yahooAlertKey).Err(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.cache.Del(context.Background(), key, yahooAlertKey).Err() })
-	t.Cleanup(func() {
-		_, _ = raw.Exec("DELETE FROM search_scan_record WHERE completedAt>=? AND completedAt<?", "2035-07-21 23:59:59", "2035-07-23")
-	})
-	for _, record := range []struct {
-		at      time.Time
-		outcome string
-	}{
-		{date.Add(-time.Millisecond), "VALID"},
-		{date.Add(-time.Hour), "CONNECTION_CLOSED"},
-		{date, "INVALID_ITEMS"},
-		{date.Add(-22*time.Hour - time.Millisecond), "INVALID_ITEMS"},
-	} {
-		if err := s.db.RecordScan(ctx, model.Yahoo, record.outcome, record.at); err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Cleanup(func() { _ = s.cache.Del(context.Background(), yahooAlertKey).Err() })
 	begin := len(sender.outbox)
-	s.reportToday(ctx, date)
-	s.reportToday(ctx, date)
-	if len(sender.outbox) != begin+1 ||
-		!strings.Contains(sender.outbox[begin].Text, "Yahoo!オークション｜共 2 次 · 有效 1 次 (50.0%) · 异常 1 次 (50.0%)") ||
-		strings.Contains(sender.outbox[begin].Text, "商品列表无法解析") {
-		t.Fatal("incorrect daily report window or cooldown")
-	}
 	for _, reason := range []string{"FC_CHECK_FAILED", "NEEDS_LOGIN", "OK", "COOKIES_EXPIRED"} {
 		collector.heartbeat = reason
 		s.checkYahoo(ctx)
 	}
-	if len(sender.outbox) != begin+2 || sender.outbox[begin+1].Subject != "Yahoo session needs login" ||
-		!strings.Contains(sender.outbox[begin+1].Text, "(NEEDS_LOGIN)") {
+	if len(sender.outbox) != begin+1 || sender.outbox[begin].Subject != "Yahoo session needs login" ||
+		!strings.Contains(sender.outbox[begin].Text, "(NEEDS_LOGIN)") {
 		t.Fatal("Yahoo session alert misclassified or repeated")
+	}
+}
+
+func checkYesterdayScans(t *testing.T, s *Service, raw *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	today := time.Date(2035, 7, 22, 0, 0, 0, 0, s.cfg.Location)
+	yesterday := today.AddDate(0, 0, -1)
+	first := model.Watcher{Site: model.Yahoo, ID: model.NewID()}
+	second := model.Watcher{Site: model.Yahoo, ID: model.NewID()}
+	legacy, err := raw.ExecContext(ctx, "INSERT INTO search_scan_record(site,outcome,completedAt) VALUES (?,?,?)",
+		model.Yahoo, "VALID", "2035-07-21 12:00:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, err := legacy.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = raw.Exec("DELETE FROM search_scan_record WHERE id=? OR watcherId IN (?,?)", legacyID, first.ID, second.ID)
+	})
+	for _, record := range []struct {
+		watcher model.Watcher
+		at      time.Time
+		outcome string
+	}{
+		{first, yesterday.Add(-time.Nanosecond), "INVALID_ITEMS"},
+		{first, yesterday, "VALID"},
+		{second, yesterday.Add(time.Hour), "SEARCH_TIMEOUT"},
+		{first, yesterday.Add(22 * time.Hour), "CONNECTION_CLOSED"},
+		{first, today.Add(-time.Nanosecond), "VALID"},
+		{first, today, "INVALID_ITEMS"},
+	} {
+		if err := s.db.RecordScan(ctx, record.watcher, record.outcome, record.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts, err := s.YesterdayScanCounts(ctx, today.UTC().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yahoo := counts[model.Yahoo]
+	if yahoo.Overall != (store.ScanCount{Total: 5, Succeeded: 3}) ||
+		yahoo.Tasks[first.ID] != (store.ScanCount{Total: 3, Succeeded: 2}) ||
+		yahoo.Tasks[second.ID] != (store.ScanCount{Total: 1, Succeeded: 0}) || len(yahoo.Tasks) != 2 {
+		t.Fatalf("unexpected counts for yesterday: %+v", yahoo)
 	}
 }
 

@@ -35,7 +35,7 @@ type options struct {
 
 func main() {
 	var opts options
-	flag.BoolVar(&opts.initialize, "init-db", false, "create missing tables in an existing MySQL database and exit")
+	flag.BoolVar(&opts.initialize, "init-db", false, "initialize or upgrade the MySQL schema and exit")
 	flag.BoolVar(&opts.check, "check", false, "check the database, Redis and application configuration without starting jobs")
 	flag.BoolVar(&opts.yahooSession, "check-yahoo-session", false, "check the managed Yahoo session via FC and exit")
 	flag.StringVar(&opts.fleaKeyword, "check-yahoo-fleamarket", "", "read one page from Yahoo!フリマ FC and exit")

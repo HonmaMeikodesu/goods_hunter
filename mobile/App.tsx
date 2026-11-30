@@ -285,14 +285,18 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
   const [expanded, setExpanded] = useState(false);
   const count = group?.tasks.length ?? 0;
   const name = sites[site];
+  const successRate = successRateLabel(group?.yesterdaySuccessRate);
   return <View style={styles.siteGroup}>
     <View style={styles.siteRow}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${name}，${count} 个定时任务${group?.adultModeSupported ? '，支持成人模式' : ''}`}
+      <Pressable accessibilityRole="button"
+        accessibilityLabel={`${name}${successRate ? `，${successRate}` : ''}，${count} 个定时任务${group?.adultModeSupported ? '，支持成人模式' : ''}`}
         aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
         style={({ pressed }) => [styles.siteToggle, pressed && styles.dim]}>
         <Text style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
         <View style={styles.grow}>
-          <Text style={styles.siteName}>{name}</Text>
+          <Text style={styles.siteName}>{name}
+            {successRate ? <Text style={styles.successRate}>{` · ${successRate}`}</Text> : null}
+          </Text>
           {group?.adultModeSupported ? <Text style={styles.adultMode}>支持成人模式</Text> : null}
           {status?.error ? <Text style={styles.siteError}>{status.error}</Text> : null}
         </View>
@@ -304,12 +308,15 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
     {expanded ? <View style={styles.taskList}>
       {group ? group.tasks.map(task => {
         const keyword = task.keyword || '任务关键词不可用';
+        const taskSuccessRate = successRateLabel(task.yesterdaySuccessRate);
         const url = task.searchUrl;
         let adultLabel = task.includesAdultCategory ? '含成人分类' : '';
         if (task.adultMode) adultLabel = task.adultOnly ? '仅成人' : '成人模式';
         return <View key={task.id} style={styles.taskRow}>
           <View style={styles.grow}>
-            <Text style={styles.keyword}>{keyword}</Text>
+            <Text style={styles.keyword}>{keyword}
+              {taskSuccessRate ? <Text style={styles.successRate}>{` · ${taskSuccessRate}`}</Text> : null}
+            </Text>
             {adultLabel ? <Text style={styles.adultMode}>{adultLabel}</Text> : null}
           </View>
           {url && /^https:\/\/[^\s]+$/i.test(url) ? <View style={styles.taskActions}>
@@ -325,6 +332,11 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
       }) : <Text style={styles.taskPlaceholder}>{tasksLoading ? '正在读取定时任务…' : '暂无可显示的定时任务'}</Text>}
     </View> : null}
   </View>;
+}
+
+function successRateLabel(rate?: number | null) {
+  if (rate === undefined) return undefined;
+  return rate === null ? '成功率 —' : `成功率 ${Number(rate.toFixed(1))}%`;
 }
 
 function siteProgress({ running, succeeded, failed, total }: SiteStatus) {
@@ -387,6 +399,7 @@ const styles = StyleSheet.create({
   siteToggle: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, paddingVertical: 9 },
   siteName: { fontWeight: '700', color: ink, fontSize: 13 },
   siteCount: { color: muted, fontSize: 12 },
+  successRate: { color: muted, fontSize: 12, fontWeight: '400' },
   siteError: { color: warn, fontSize: 11, marginTop: 3 },
   adultMode: { color: warn, fontSize: 12, marginTop: 3 },
   taskList: { backgroundColor: '#F0F3E9', paddingHorizontal: 12 },

@@ -8,6 +8,8 @@
 
 发布版本位于 `/opt/goods-hunter/releases/`，由 `/opt/goods-hunter/current` 指向当前版本。预检和 `goods-hunter.service` 都以 `wangming` 身份运行，共用 `/etc/goods-hunter/production.env` 中的生产配置。预检通过后切换版本并验证 7001 端口。启动验证失败时恢复上一个版本，可在 GitHub 重新运行对应提交的流水线以重试。
 
+首次发布 App 成功率功能前，用具备建表和改表权限的数据库账号运行新版二进制的 `-init-db`，为现有扫描记录表增加任务 ID，然后用生产应用账号运行 `-check`。旧版服务可在数据库升级后继续运行。
+
 发布记录可以用 `journalctl -u goods-hunter-deploy.service` 查看。服务器安装时将 `deploy.py` 放到 `/usr/local/sbin/goods-hunter-deploy`，将 `build.sh` 放到 `/usr/local/libexec/goods-hunter-build`，并安装 [systemd 单元](systemd/)。
 
 ## App 的 HTTPS 入口

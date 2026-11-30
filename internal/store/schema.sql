@@ -198,6 +198,7 @@ CREATE TABLE IF NOT EXISTS `xianyu_goods_record` (
 CREATE TABLE IF NOT EXISTS `search_scan_record` (
   `id` int NOT NULL AUTO_INCREMENT,
   `site` varchar(24) NOT NULL,
+  `watcherId` varchar(255) NULL,
   `outcome` varchar(32) NOT NULL,
   `completedAt` datetime(3) NOT NULL,
   INDEX `IDX_ace3807a3fa644c2b5e01c69ad` (`completedAt`),
