@@ -1,11 +1,69 @@
 package market
 
 import (
+	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/HonmaMeikodesu/goods_hunter/internal/model"
 )
+
+func TestXianyuPhoneSearchPreservesLongTitles(t *testing.T) {
+	saved := condition(t, model.Xianyu, `{"keyword":"sample","minPrice":12,"includeKeywords":["fixture"],"excludeKeywords":["broken"]}`)
+	longTitle := strings.Repeat("界", 284) + "fixture"
+	longItem := PhoneSearchItem{Href: "/item?id=123", Name: longTitle, Price: "1250"}
+	page := PhoneSearchPage{PageURL: SearchURL(model.Xianyu, saved), Items: []PhoneSearchItem{
+		{Href: "/item?id=234", Name: "fixture", Price: "1250"},
+		longItem,
+		{Href: "/item?id=345", Name: longTitle + " broken", Price: "1250"},
+		longItem,
+	}}
+	items, err := PhoneSearchItems(model.Xianyu, saved, page)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected both matching items after filtering and deduplication, got %d: %v", len(items), err)
+	}
+	if items[1].ID != "123" || items[1].Name != longTitle {
+		t.Fatal("the long title must be preserved in full")
+	}
+}
+
+func TestXianyuPhoneSearchRejectsInvalidFields(t *testing.T) {
+	saved := condition(t, model.Xianyu, `{"keyword":"sample"}`)
+	pageURL := SearchURL(model.Xianyu, saved)
+	const validLink = "/item?id=123"
+	for _, tc := range []struct {
+		field, href, name, price, reason string
+	}{
+		{"link", "https://example.invalid/item?id=123", "fixture", "1250", "的详情链接无效"},
+		{"id", "/item?id=123&id=234", "fixture", "1250", "的详情链接缺少有效且唯一的商品编号"},
+		{"empty name", validLink, " ", "1250", "的标题为空"},
+		{"oversized UTF-8 name", validLink, strings.Repeat("界", 21845) + "x", "1250", "的 UTF-8 标题超过 65535 字节的存储上限"},
+		{"price", validLink, "fixture", "-1", "的价格无效"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			items, err := PhoneSearchItems(model.Xianyu, saved, PhoneSearchPage{PageURL: pageURL, Items: []PhoneSearchItem{
+				{Href: "/item?id=234", Name: "fixture", Price: "1250"},
+				{Href: tc.href, Name: tc.name, Price: tc.price},
+			}})
+			if len(items) != 0 || !errors.Is(err, InvalidItems) || err.Error() != "闲鱼上传的第 2 件商品"+tc.reason+"。" {
+				t.Fatalf("expected a sanitized item rejection without partial results, got %d items: %v", len(items), err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		url, reason string
+	}{
+		{"https://example.invalid/search?q=sample", "闲鱼搜索页地址无效或与已保存任务的搜索地址不符。"},
+		{xianyuURL + "/search?q=other", "闲鱼搜索页的关键词参数重复或与已保存任务不符。"},
+		{pageURL + "&page=2", "闲鱼搜索页的页码参数重复或与任务要求的第一页不符。"},
+	} {
+		_, err := PhoneSearchItems(model.Xianyu, saved, PhoneSearchPage{PageURL: tc.url, Items: []PhoneSearchItem{}})
+		if !errors.Is(err, TargetMismatch) || err.Error() != tc.reason {
+			t.Fatalf("expected a sanitized search-page rejection, got %v", err)
+		}
+	}
+}
 
 func TestPhoneSearchAdditionalMarketplaces(t *testing.T) {
 	cases := []struct {
@@ -64,11 +122,11 @@ func TestPhoneSearchAdditionalMarketplaces(t *testing.T) {
 			params := target.Query()
 			params.Set(tc.changedQuery, tc.wrongValue)
 			target.RawQuery = params.Encode()
-			if _, err := PhoneSearchItems(tc.site, saved, PhoneSearchPage{PageURL: target.String(), Items: page.Items}); err != TargetMismatch {
+			if _, err := PhoneSearchItems(tc.site, saved, PhoneSearchPage{PageURL: target.String(), Items: page.Items}); !errors.Is(err, TargetMismatch) {
 				t.Fatalf("changed search condition: %v", err)
 			}
 			page.Items[0].Href = "https://example.test" + tc.row.Href
-			if _, err := PhoneSearchItems(tc.site, saved, page); err != InvalidItems {
+			if _, err := PhoneSearchItems(tc.site, saved, page); !errors.Is(err, InvalidItems) {
 				t.Fatalf("off-site product URL: %v", err)
 			}
 		})

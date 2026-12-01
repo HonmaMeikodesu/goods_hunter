@@ -82,21 +82,25 @@ func readHTML(response htmlResponse) (*goquery.Document, error) {
 }
 
 func sameSearch(target, final string, rules pageRules) bool {
+	return searchMismatch(target, final, rules) == ""
+}
+
+func searchMismatch(target, final string, rules pageRules) string {
 	expected, err := url.Parse(target)
 	if err != nil {
-		return false
+		return "address"
 	}
 	actual, err := url.Parse(final)
 	if err != nil || expected.Scheme != actual.Scheme || !strings.EqualFold(expected.Hostname(), actual.Hostname()) ||
 		port(expected) != port(actual) || strings.TrimRight(expected.EscapedPath(), "/") != strings.TrimRight(actual.EscapedPath(), "/") {
-		return false
+		return "address"
 	}
 	expectedQuery := expected.Query()
 	actualQuery := actual.Query()
 	for _, key := range rules.QueryKeys {
 		next, exists := actualQuery[key]
 		if len(next) > 1 {
-			return false
+			return key
 		}
 		want := rules.QueryDefaults[key]
 		if expectedQuery.Has(key) {
@@ -107,10 +111,10 @@ func sameSearch(target, final string, rules pageRules) bool {
 			got = next[0]
 		}
 		if want != got {
-			return false
+			return key
 		}
 	}
-	return true
+	return ""
 }
 
 func port(u *url.URL) string {

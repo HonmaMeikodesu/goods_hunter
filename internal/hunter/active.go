@@ -83,10 +83,17 @@ func (s *Service) AcceptPhoneSearch(ctx context.Context, owner string, site mode
 	}
 	condition, err := model.ReadCondition(w.Site, w.Condition)
 	if err != nil {
+		if site == model.Xianyu {
+			return 0, problem.PhoneSearchRejection("服务端无法读取闲鱼任务的已保存搜索条件。")
+		}
 		return 0, problem.PhoneSearchMismatch
 	}
 	items, err := market.PhoneSearchItems(site, condition, page)
 	if err != nil {
+		var rejection market.XianyuPhoneRejection
+		if errors.As(err, &rejection) {
+			return 0, problem.PhoneSearchRejection(rejection.Error())
+		}
 		return 0, problem.PhoneSearchMismatch
 	}
 	// Recheck active mode in the write transaction. Phone results go to the app only.

@@ -404,6 +404,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		t.Fatal("Yahoo phone result lost its auction URL or price")
 	}
 
+	longXianyuTitle := strings.Repeat("界", 284) + "Fixture"
 	allPhoneSites := []struct {
 		site   model.Site
 		schema string
@@ -440,20 +441,52 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := json.Marshal(struct {
-			TaskID string     `json:"taskId"`
-			Site   model.Site `json:"site"`
-			market.PhoneSearchPage
-		}{TaskID: watcher.ID, Site: sample.site, PhoneSearchPage: market.PhoneSearchPage{
-			PageURL: market.SearchURL(sample.site, condition), Items: []market.PhoneSearchItem{sample.item},
-		}})
-		if err != nil {
-			t.Fatal(err)
+		pageURL := market.SearchURL(sample.site, condition)
+		phoneBody := func(items []market.PhoneSearchItem) string {
+			t.Helper()
+			body, err := json.Marshal(struct {
+				TaskID string     `json:"taskId"`
+				Site   model.Site `json:"site"`
+				market.PhoneSearchPage
+			}{TaskID: watcher.ID, Site: sample.site, PhoneSearchPage: market.PhoneSearchPage{
+				PageURL: pageURL, Items: items,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(body)
 		}
+		items := []market.PhoneSearchItem{sample.item}
+		wantFound := `"found":1`
+		if sample.site == model.Xianyu {
+			longItem := market.PhoneSearchItem{Href: "/item?id=234", Name: strings.Repeat("界", 21845) + "x", Price: "1250"}
+			items = append(items, longItem)
+			out := call("POST", mobile+"phone-search", "application/json", phoneBody(items), nil, 400, "040004", token)
+			var reply response
+			if err := json.Unmarshal(out.Body.Bytes(), &reply); err != nil || reply.Data != nil ||
+				reply.Msg != "闲鱼上传的第 2 件商品的 UTF-8 标题超过 65535 字节的存储上限。" {
+				t.Fatal("Xianyu response did not identify the invalid title without exposing submitted values")
+			}
+			var count int
+			err := raw.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM xianyu_goods_record WHERE hunterInstanceId=?", watcher.ID).Scan(&count)
+			if err != nil || count != 0 {
+				t.Fatalf("invalid Xianyu batch wrote %d records: %v", count, err)
+			}
+			items[1].Name = longXianyuTitle
+			wantFound = `"found":2`
+		}
+		body := phoneBody(items)
 		for range 2 {
-			out := call("POST", mobile+"phone-search", "application/json", string(body), nil, 200, "200", token)
-			if !strings.Contains(out.Body.String(), `"found":1`) {
-				t.Fatalf("%s did not accept the phone item: %s", sample.site, out.Body)
+			out := call("POST", mobile+"phone-search", "application/json", body, nil, 200, "200", token)
+			if !strings.Contains(out.Body.String(), wantFound) {
+				t.Fatalf("%s did not accept the phone items: %s", sample.site, out.Body)
+			}
+		}
+		if sample.site == model.Xianyu {
+			var savedTitle string
+			err := raw.QueryRowContext(t.Context(), "SELECT name FROM xianyu_goods_record WHERE hunterInstanceId=? AND id=?", watcher.ID, "234").Scan(&savedTitle)
+			if err != nil || savedTitle != longXianyuTitle {
+				t.Fatalf("Xianyu record lost the long title: %v", err)
 			}
 		}
 		current, err := db.Watcher(t.Context(), sample.site, watcher.ID)
@@ -462,8 +495,15 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		}
 	}
 	discoveries = call("GET", mobile+"products", "", "", nil, 200, "200", token)
-	if err := json.Unmarshal(discoveries.Body.Bytes(), &products); err != nil || len(products.Data) != 6 || len(mail.messages) != mailBeforePhone {
-		t.Fatalf("phone results should include one item per site without email: %s", discoveries.Body)
+	if err := json.Unmarshal(discoveries.Body.Bytes(), &products); err != nil || len(products.Data) != 7 || len(mail.messages) != mailBeforePhone {
+		t.Fatalf("phone results should include all seven unique items without email: %s", discoveries.Body)
+	}
+	var foundLongXianyuTitle bool
+	for _, product := range products.Data {
+		foundLongXianyuTitle = foundLongXianyuTitle || product.Site == model.Xianyu && product.Name == longXianyuTitle
+	}
+	if !foundLongXianyuTitle {
+		t.Fatal("Xianyu discovery lost the long title")
 	}
 	optedInTasks = call("GET", mobile+"tasks?phoneSearch=Yahoo&phoneSearch=Mercari&phoneSearch=Mandarake&phoneSearch=YahooFleamarket&phoneSearch=Xianyu",
 		"", "", nil, 200, "200", token)

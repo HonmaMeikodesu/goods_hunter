@@ -88,7 +88,12 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, data any, err e
 	}
 	var code problem.Code
 	if errors.As(err, &code) {
-		writeJSON(w, http.StatusBadRequest, response{Code: string(code)})
+		reply := response{Code: string(code)}
+		var rejection problem.PhoneSearchRejection
+		if errors.As(err, &rejection) {
+			reply.Msg = rejection.Error()
+		}
+		writeJSON(w, http.StatusBadRequest, reply)
 		return
 	}
 	s.logger.Error("HTTP request failed", "route", r.Pattern, "error", err)

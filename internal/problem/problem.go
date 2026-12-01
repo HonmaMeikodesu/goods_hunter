@@ -4,6 +4,12 @@ type Code string
 
 func (c Code) Error() string { return string(c) }
 
+// PhoneSearchRejection carries a sanitized validation message for the mobile API.
+type PhoneSearchRejection string
+
+func (r PhoneSearchRejection) Error() string { return string(r) }
+func (r PhoneSearchRejection) Unwrap() error { return PhoneSearchMismatch }
+
 const (
 	InvalidLogin        Code = "010102"
 	ExpiredLogin        Code = "010103"

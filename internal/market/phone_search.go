@@ -1,6 +1,7 @@
 package market
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -30,6 +31,22 @@ type phoneSiteRules struct {
 	page     pageRules
 	readItem func(PhoneSearchItem) (model.Item, error)
 }
+
+// XianyuPhoneRejection describes a validation failure without exposing submitted data.
+type XianyuPhoneRejection struct {
+	cause  Failure
+	reason string
+	row    int
+}
+
+func (r XianyuPhoneRejection) Error() string {
+	if r.row > 0 {
+		return fmt.Sprintf("闲鱼上传的第 %d 件商品%s。", r.row, r.reason)
+	}
+	return r.reason
+}
+
+func (r XianyuPhoneRejection) Unwrap() error { return r.cause }
 
 var phoneSites = map[model.Site]phoneSiteRules{
 	model.Surugaya: {surugayaRules, surugayaPhoneItem},
@@ -70,20 +87,26 @@ func YahooPhoneItems(condition model.Condition, page PhoneSearchPage) ([]model.I
 // PhoneSearchItems validates the page and applies the original task filters.
 func PhoneSearchItems(site model.Site, condition model.Condition, page PhoneSearchPage) ([]model.Item, error) {
 	rules, supported := phoneSites[site]
-	if !supported || len(page.PageURL) > 4096 {
+	if !supported {
 		return nil, TargetMismatch
 	}
-	actual, err := url.Parse(page.PageURL)
-	if err != nil || actual.User != nil || !sameSearch(SearchURL(site, condition), page.PageURL, rules.page) {
-		return nil, TargetMismatch
+	if err := phonePageError(site, condition, page.PageURL, rules.page); err != nil {
+		return nil, err
 	}
 	if page.Items == nil || len(page.Items) > 120 {
+		if site == model.Xianyu {
+			return nil, XianyuPhoneRejection{cause: InvalidItems, reason: "闲鱼上传的商品列表缺失或超过 120 件。"}
+		}
 		return nil, InvalidItems
 	}
 	items := make([]model.Item, 0, len(page.Items))
-	for _, row := range page.Items {
+	for i, row := range page.Items {
 		item, err := rules.readItem(row)
 		if err != nil {
+			if rejection, ok := err.(XianyuPhoneRejection); ok {
+				rejection.row = i + 1
+				return nil, rejection
+			}
 			return nil, err
 		}
 		if site.UsesBaseline() && !condition.Matches(item.Name, item.Amount) {
@@ -92,6 +115,30 @@ func PhoneSearchItems(site model.Site, condition model.Condition, page PhoneSear
 		items = append(items, item)
 	}
 	return deduplicate(items), nil
+}
+
+func phonePageError(site model.Site, condition model.Condition, rawURL string, rules pageRules) error {
+	field := "address"
+	if len(rawURL) <= 4096 {
+		if actual, err := url.Parse(rawURL); err == nil && actual.User == nil {
+			target := SearchURL(site, condition)
+			field = searchMismatch(target, rawURL, rules)
+		}
+	}
+	if field == "" {
+		return nil
+	}
+	if site != model.Xianyu {
+		return TargetMismatch
+	}
+	reason := "闲鱼搜索页地址无效或与已保存任务的搜索地址不符。"
+	switch field {
+	case "q":
+		reason = "闲鱼搜索页的关键词参数重复或与已保存任务不符。"
+	case "page":
+		reason = "闲鱼搜索页的页码参数重复或与任务要求的第一页不符。"
+	}
+	return XianyuPhoneRejection{cause: TargetMismatch, reason: reason}
 }
 
 func surugayaPhoneItem(row PhoneSearchItem) (model.Item, error) {
@@ -263,14 +310,24 @@ func fleamarketPhoneItem(row PhoneSearchItem) (model.Item, error) {
 
 func xianyuPhoneItem(row PhoneSearchItem) (model.Item, error) {
 	target, err := phoneProductURL(xianyuURL, row.Href)
-	name := phoneProductName(row.Name)
-	amount, priceErr := strconv.ParseUint(row.Price, 10, 53)
-	if err != nil || priceErr != nil || target.Hostname() != "www.goofish.com" || target.EscapedPath() != "/item" || name == "" {
-		return model.Item{}, InvalidItems
+	if err != nil || target.Hostname() != "www.goofish.com" || target.EscapedPath() != "/item" {
+		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的详情链接无效"}
 	}
 	ids := target.Query()["id"]
 	if len(ids) != 1 || !xianyuID.MatchString(ids[0]) {
-		return model.Item{}, InvalidItems
+		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的详情链接缺少有效且唯一的商品编号"}
+	}
+	name := strings.TrimSpace(row.Name)
+	if name == "" {
+		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的标题为空"}
+	}
+	// xianyu_goods_record.name is MySQL TEXT, whose limit is in bytes.
+	if len(name) > 65535 {
+		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的 UTF-8 标题超过 65535 字节的存储上限"}
+	}
+	amount, err := strconv.ParseUint(row.Price, 10, 53)
+	if err != nil {
+		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的价格无效"}
 	}
 	id := ids[0]
 	return model.Item{ID: id, Name: name, URL: xianyuItem + id, Amount: int64(amount),
