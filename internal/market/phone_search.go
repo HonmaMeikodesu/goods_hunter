@@ -123,6 +123,9 @@ func phonePageError(site model.Site, condition model.Condition, rawURL string, r
 		if actual, err := url.Parse(rawURL); err == nil && actual.User == nil {
 			target := SearchURL(site, condition)
 			field = searchMismatch(target, rawURL, rules)
+			if field == "address" && site == model.Yahoo && sameYahooPhoneSearch(target, rawURL) {
+				return nil
+			}
 		}
 	}
 	if field == "" {
