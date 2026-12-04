@@ -2,13 +2,11 @@
 
 ## 主应用发布
 
-推送 `main` 触发 [GitHub Actions 流水线](../../.github/workflows/goods-hunter.yml)，运行 Go 测试并构建 Linux amd64 二进制文件。Pull Request 运行同一套测试和构建。
+上线门禁见 [GitHub Actions](../../.github/workflows/goods-hunter.yml) 和 [部署程序](deploy.py)。检查周期见 [systemd timer](systemd/goods-hunter-deploy.timer)。
 
-云服务器的 `goods-hunter-deploy.timer` 每约 90 秒检查公开仓库。只有当前 `main` 提交的推送流水线通过后，[deploy.py](deploy.py) 才会调用 [build.sh](build.sh)，用临时低权限身份拉取并构建该提交。Go 1.26.5 安装在 `/opt/goods-hunter/go`，构建缓存由 systemd 管理。
+安装后由 `/opt/goods-hunter/current` 指向当前版本，生产配置位于 `/etc/goods-hunter/production.env`。构建或启动验证失败时，可在 GitHub 重新运行对应提交的流水线以重试。
 
-发布版本位于 `/opt/goods-hunter/releases/`，由 `/opt/goods-hunter/current` 指向当前版本。预检和 `goods-hunter.service` 都以 `wangming` 身份运行，共用 `/etc/goods-hunter/production.env` 中的生产配置。预检通过后切换版本并验证 7001 端口。启动验证失败时恢复上一个版本，可在 GitHub 重新运行对应提交的流水线以重试。
-
-首次发布 App 成功率功能前，用具备建表和改表权限的数据库账号运行新版二进制的 `-init-db`，为现有扫描记录表增加任务 ID，然后用生产应用账号运行 `-check`。旧版服务可在数据库升级后继续运行。
+数据库升级使用 [迁移步骤](../../README.zh-CN.md#构建与运行)。旧版服务可在增加扫描记录任务 ID 后继续运行。
 
 发布记录可以用 `journalctl -u goods-hunter-deploy.service` 查看。服务器安装时将 `deploy.py` 放到 `/usr/local/sbin/goods-hunter-deploy`，将 `build.sh` 放到 `/usr/local/libexec/goods-hunter-build`，并安装 [systemd 单元](systemd/)。
 

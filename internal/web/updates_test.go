@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"mime"
 	"mime/multipart"
@@ -20,6 +21,35 @@ import (
 
 	"github.com/HonmaMeikodesu/goods_hunter/internal/config"
 )
+
+func TestLatestAPKUsesAndroidVersionCodeRange(t *testing.T) {
+	dir := t.TempDir()
+	settings := &server{mobile: config.Mobile{Origin: "https://goods.example.test", UpdatesDir: dir}}
+	for _, tt := range []struct {
+		versionCode int64
+		valid       bool
+	}{
+		{0, false},
+		{1, true},
+		{1<<31 - 1, true},
+		{1 << 31, false},
+	} {
+		t.Run(strconv.FormatInt(tt.versionCode, 10), func(t *testing.T) {
+			data := fmt.Sprintf(`{"version":"0.2.0","versionCode":%d,"runtimeVersion":"%s","sha256":"%s","bytes":10}`,
+				tt.versionCode, strings.Repeat("a", 40), strings.Repeat("b", 64))
+			if err := os.WriteFile(filepath.Join(dir, "latest.json"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			release, err := settings.latestAPK()
+			if tt.valid && (err != nil || int64(release.VersionCode) != tt.versionCode) {
+				t.Fatalf("latestAPK() = %+v, %v, want versionCode %d", release, err, tt.versionCode)
+			}
+			if !tt.valid && err == nil {
+				t.Fatalf("latestAPK() accepted versionCode %d", tt.versionCode)
+			}
+		})
+	}
+}
 
 func TestMobileUpdateDistribution(t *testing.T) {
 	const origin = "https://goods.example.test"

@@ -12,7 +12,8 @@
   {
     "origin": "server/yahoo-fleamarket-20261023-db40678834d7/rollout.py",
     "path": "ops/deployment-history/server/yahoo-fleamarket-20261023-db40678834d7/rollout.py",
-    "sha256": "4e8640ed99bf96ffd3dab2d9bd8279c571d761d4665220e27910af388fb83ad4"
+    "sha256": "f5f3282fb372a1a86f8381d93efb283424a15b3113667813cd55481ce7445e2b",
+    "original_sha256": "4e8640ed99bf96ffd3dab2d9bd8279c571d761d4665220e27910af388fb83ad4"
   },
   {
     "origin": "server/yahoo-fleamarket-20261023-db40678834d7/schema-check.cjs",
@@ -92,7 +93,8 @@
   {
     "origin": "/tmp/goods-hunter-yahoo-deploy/rollout.py",
     "path": "ops/deployment-history/server/yahoo-fleamarket-20261023-db40678834d7/rollout.py",
-    "sha256": "4e8640ed99bf96ffd3dab2d9bd8279c571d761d4665220e27910af388fb83ad4"
+    "sha256": "f5f3282fb372a1a86f8381d93efb283424a15b3113667813cd55481ce7445e2b",
+    "original_sha256": "4e8640ed99bf96ffd3dab2d9bd8279c571d761d4665220e27910af388fb83ad4"
   },
   {
     "origin": "/tmp/goods-hunter-yahoo-deploy/schema-check.cjs",

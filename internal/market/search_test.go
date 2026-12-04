@@ -50,7 +50,7 @@ func condition(t *testing.T, site model.Site, schema string) model.Condition {
 }
 
 func TestAuthorizationMatchesAliCloudUtility(t *testing.T) {
-	target, err := url.Parse("https://example.aliyuncs.com/2016-08-15/proxy/invokes/$LATEST?qualifier=LATEST&x=a%20b")
+	target, err := url.Parse("https://fc.example.net/2016-08-15/proxy/invokes/$LATEST?qualifier=LATEST&x=a%20b")
 	if err != nil {
 		t.Fatal(err)
 	}

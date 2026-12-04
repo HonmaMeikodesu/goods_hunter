@@ -8,7 +8,7 @@
 | --- | --- |
 | 地域 | `cn-hangzhou` |
 | 函数名 | `fetch-yahoo-fleamarket` |
-| HTTP 入口 | `https://fetch-yeamarket-cuqfwgngdv.cn-hangzhou.fcapp.run/search` |
+| HTTP 入口 | `YAHOO_FLEAMARKET_FC_URL`（私有配置） |
 | 认证 | FC 签名认证，允许 POST |
 | 内存／CPU | 2048 MB／1 vCPU |
 | 超时／实例并发 | 120 秒／1 |

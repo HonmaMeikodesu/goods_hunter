@@ -3,7 +3,7 @@ import hashlib,json,os,re,shutil,signal,subprocess,tarfile,tempfile,time,urllib.
 ROOT=Path('/home/wangming/project/.goods_hunter-deployments/yahoo-fleamarket-20261023-db40678834d7')
 APP=Path('/home/wangming/project/goods_hunter')
 STAGE=ROOT/'stage'
-URL='https://fetch-yeamarket-cuqfwgngdv.cn-hangzhou.fcapp.run/search'
+URL=os.environ['YAHOO_FLEAMARKET_FC_URL']
 state=json.loads((ROOT/'runtime.json').read_text())
 manifest=json.loads((ROOT/'app-manifest.json').read_text())
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))

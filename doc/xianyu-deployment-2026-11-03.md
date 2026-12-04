@@ -9,7 +9,7 @@
 | 项目 | 当前值 |
 | --- | --- |
 | FC 地域与函数 | `cn-hangzhou` / `fetch-xianyu` |
-| HTTP 地址 | `https://fetch-xianyu-kojqdpfrjf.cn-hangzhou.fcapp.run/search` |
+| HTTP 地址 | `XIANYU_FC_URL`（私有配置） |
 | 认证 | FC 签名认证，仅 POST |
 | 浏览器 | 真实 Chrome + Xvfb，匿名上下文，直连 |
 | 代理 | `PROXY_ENABLED=false`，不启动 Mihomo |

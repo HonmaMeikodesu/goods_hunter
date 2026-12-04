@@ -24,13 +24,15 @@ npm run android
 
 ## 更新与发布
 
-在首页打开「应用更新」，点「检查更新」。发现新 APK 后点「在 App 内下载」，下载完成点「安装新版本」，由安卓确认覆盖安装。App 使用当前登录会话自动取得限时下载授权，并校验包名、版本、长度、SHA-256 和现有安装签名。覆盖安装保留本机数据。首次安装的网页入口为自建服务的 `/api/mobile/updates/download`。
+在首页打开「应用更新」，点「检查更新」。发现新 APK 后点「在 App 内下载」，下载完成点「安装新版本」，由安卓确认覆盖安装。覆盖安装保留本机数据。首次安装的网页入口为自建服务的 `/api/mobile/updates/download`。
 
 App 登录后每小时至多自动检查一次。发布者可在私有构建环境设置 `GOODS_HUNTER_UPDATES_ORIGIN` 启用签名热更新。登录地址与该 HTTPS 来源一致时，App 检查该来源的热更新。涉及原生依赖、权限或桌面图标的改动要发布新版 APK。
 
 复用已有的 JDK、Android SDK 和 Gradle 缓存，在临时构建目录安装依赖。使用 `node node_modules/expo-updates/bin/cli.js runtimeversion:resolve --platform android --workflow managed` 取得指纹。设置 `GOODS_HUNTER_RUNTIME_VERSION` 为该指纹后执行 `npx expo prebuild --platform android --no-install`，将同一份 `mobile/.local/internal.keystore` 复制为 `android/app/debug.keystore`，然后在生成的 `android/` 中执行 `./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a`。
 
 用 `node scripts/prepare-release.mjs apk <发布目录> <APK> <原生指纹> <说明>` 准备原生版本。自建签名热更新时，在构建副本中放入对应的公开证书 `updates-certificate.pem`。热更新沿用 APK 的原生指纹和 `GOODS_HUNTER_UPDATES_ORIGIN`，执行 `npx expo export --platform android`，再运行 `node scripts/prepare-release.mjs hot <发布目录> <导出目录> <原生指纹> <说明>`，以 `GOODS_HUNTER_UPDATES_KEY` 指定本地签名私钥。发布更新时先传内容哈希命名的文件，再原子替换对应清单或 `latest.json`。
+
+正式 APK 和诊断包统一通过登录授权的应用内更新入口交付。发布后，在私有环境设置 `GOODS_HUNTER_MOBILE_ORIGIN` 和已获授权的 `GOODS_HUNTER_MOBILE_SESSION`，运行 `node scripts/verify-published-apk.mjs <发布目录>`。校验成功后再通知用户从 App 安装。
 
 更新私钥、APK 签名和连接码保存在 `mobile/.local/`。Go 服务读取 `GOODS_HUNTER_MOBILE_ORIGIN`、`GOODS_HUNTER_MOBILE_CODE` 与 `GOODS_HUNTER_UPDATES_DIR`。更换连接码会使原有 App 会话和下载链接失效，网页会话可以继续使用。
 

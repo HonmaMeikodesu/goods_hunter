@@ -1,8 +1,10 @@
 # Yahoo 拍卖会话维护部署记录
 
+
 日期：2026-10-29。服务器：`192.0.2.10`；应用目录：`/home/wangming/project/goods_hunter`；运行用户：`wangming`。
 
 ## 部署状态
+
 
 已完成 X11 人工登录、服务器 headless 刷新、阿里云 FC 登录验证，主应用已启用托管 Cookie。`yahoo-session.timer` 已启用，每 24 小时启动浏览器刷新一次，附加最多两分钟抖动；浏览器执行完退出。应用每次采集动态读取快照，无需随 Cookie 更新重启。
 
@@ -17,6 +19,7 @@
 
 ## 真实验收与修正
 
+
 1. 用户在 X11 Chrome 完成登录。当前 `/my` 没有预设的退出链接，原检测因此持续等待。改为兼容个人页可见的“入札中”链接，并保留旧版退出链接；同时严格核验个人页域名和路径。
 2. 匿名浏览器访问 `/my` 跳至 `login.yahoo.co.jp/ncaptcha`，登录标识数量为 0；已登录 profile 在 headless 模式访问个人页返回 200，通过标识检查并保存有效快照。
 3. 阿里云 FC 使用自动生成的快照访问个人页，返回 `result: true`。部署后的真实代码使用当前任务中的 `26084` 分类成功解析 50 条结果；该检查不写入任务记录、不发送通知。成人专属分类及单个成人拍品尚未单独验收，不将普通分类结果等同于成人访问验证。
@@ -30,34 +33,5 @@
 
 ## 运维与回滚
 
-管理员私有部署目录：
-
-```text
-/home/wangming/project/.goods_hunter-deployments/yahoo-session-20261029-01/
-```
-
-`activation-before.tar.gz` 保存切换前文件，`runtime-before.json` 保存旧进程启动信息（含敏感环境，勿公开），`activated.json` 记录应用切换完成。`check-candidate.cjs` 可执行 FC 只读验证，`search-check.cjs` 可执行分类只读验证。`prepared.json` 为安装时的历史记录，最终激活以 `activated.json` 为准。
-
-用 wangming 用户检查：
-
-```bash
-systemctl --user list-timers yahoo-session.timer
-systemctl --user status yahoo-session.service
-cd /home/wangming/project/goods_hunter
-tools/yahoo-session/.venv/bin/python tools/yahoo-session/session_manager.py status \
-  --state-dir /home/wangming/.local/share/goods-hunter/yahoo-session
-```
-
-oneshot 刷新成功后显示 `inactive (dead)` 属于正常状态；应结合 `Result=success` 和快照验证时间判断。真正需要重新登录时，在本地仓库根目录执行：
-
-```bash
-./tools/yahoo-session/login-x11.sh
-# 只检查 SSH、X11 和服务器运行环境：
-./tools/yahoo-session/login-x11.sh --check
-```
-
-2026-10-30 已将远程辅助脚本 `tools/yahoo-session/login-x11-remote.sh` 部署到服务器；入口不再依赖私有部署目录中的启动脚本。默认复用当前服务器、SSH 密钥和已有会话环境文件，`--help` 可查看覆盖方式。不要并发打开同一 profile；登录成功后自动保存并关闭窗口，Xauthority 临时文件也会清理。
-
+原部署的管理员私有收据记录了切换前的应用文件、运行环境和验收状态。当前操作入口见 [会话维护](yahoo-session-setup.md#排查与回退)。
 脚本验收：`--check` 通过；实际运行时在本地 X server 观察到服务器 profile 的 Chrome 窗口，随后北京时间 2026-10-30 00:08:49 保存 `ready` 快照并退出，脚本返回 0。缺少本地 `DISPLAY` 时会在连接服务器前明确报错；Bash 语法检查通过。
-
-回退时停止 `yahoo-session.timer`，移除主应用启动环境中的 `YAHOO_SESSION_FILE` 后重启，恢复旧 Cookie 文件方式；如需回退代码，使用上述文件备份并恢复旧进程启动配置。任何 profile、快照或私有运行环境都不得提交或公开。

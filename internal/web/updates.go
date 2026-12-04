@@ -31,7 +31,7 @@ var downloadHTML string
 
 type apkRelease struct {
 	Version          string `json:"version"`
-	VersionCode      int    `json:"versionCode"`
+	VersionCode      int32  `json:"versionCode"`
 	RuntimeVersion   string `json:"runtimeVersion"`
 	SHA256           string `json:"sha256"`
 	Bytes            int64  `json:"bytes"`

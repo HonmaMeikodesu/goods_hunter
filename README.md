@@ -2,7 +2,7 @@
 
 Goods Hunter schedules marketplace searches and individual listing watches, deduplicates results in MySQL, and sends email notifications. It monitors Mercari, Yahoo Auctions, Surugaya, Mandarake, Yahoo! Flea Market, and Xianyu through the companion collection service.
 
-Build with Go 1.25 or later.
+Use the Go version declared in [go.mod](go.mod).
 
 ```bash
 mkdir -p bin
@@ -15,8 +15,6 @@ bin/goods-hunter
 
 The service reads existing private JSON files from `src/private/` or `GOODS_HUNTER_CONFIG_DIR` and listens on port 7001 by default. It can use the existing Midway MySQL and Redis data directly. For a fresh installation, create a MySQL database with `utf8mb4` and run `bin/goods-hunter -init-db` before starting the service.
 
-When upgrading to App success rates, run `bin/goods-hunter -init-db` before `-check` to add the task ID column to existing scan records.
-
-Run `go test ./...` for the offline tests and `./scripts/test-integration.sh` for the local MySQL and Redis tests. Set `GOODS_HUNTER_TEST_COLLECTOR=../bypass-cloudflare` to include the companion FC fixture tests.
+Run `go test ./...` for offline tests or `./scripts/test-integration.sh` for local MySQL and Redis tests.
 
 See the [Chinese guide](README.zh-CN.md) for configuration and cutover steps.
