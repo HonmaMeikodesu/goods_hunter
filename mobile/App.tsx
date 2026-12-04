@@ -6,7 +6,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import {
-  ExpiredSession, login, readSession, request, saveSession, sites,
+  ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch,
   type ActiveState, type Product, type SearchTask, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
 import { createSessionUpdater } from './software-update';
@@ -102,6 +102,9 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [phoneSearchReport, setPhoneSearchReport] = useState('');
+  const [receipt, setReceipt] = useState(session.phoneSearchReceipt);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [receiptSaveFailed, setReceiptSaveFailed] = useState(false);
   const [working, setWorking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [panel, setPanel] = useState<'updates' | 'connection' | null>(null);
@@ -212,15 +215,20 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       const result = await phoneSearch.search(task.searchUrl);
       if (!result) return;
       diagnosticReport = result.diagnosticReport;
-      const body = {
-        ...(site === 'Surugaya' ? {} : { site }),
-        taskId: task.id, pageUrl: result.pageUrl, items: JSON.parse(result.items),
-      };
+      const items: unknown = JSON.parse(result.items);
+      if (!Array.isArray(items)) throw new Error('手机搜索返回的商品列表无法读取。');
       uploadStarted = true;
       if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
-      const { found } = await request<{ found: number }>(session, 'phone-search', body);
+      const nextReceipt = await submitPhoneSearch(session, site, { taskId: task.id, pageUrl: result.pageUrl, items });
       if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　服务端已确认`);
-      setNotice(found ? `手机读到 ${found} 件商品，已同步。` : `${sites[site]}这一页没有匹配商品。`);
+      setReceipt(nextReceipt);
+      setReceiptOpen(true);
+      setReceiptSaveFailed(false);
+      try {
+        await savePhoneSearchReceipt(session, nextReceipt);
+      } catch {
+        setReceiptSaveFailed(true);
+      }
       await refresh();
     } catch (cause) {
       const report = diagnosticReport && `${diagnosticReport}\n上传　${uploadStarted ? '已发起，未取得成功回执' : '未发起'}`;
@@ -258,6 +266,18 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       {panel === 'connection' ? <View style={styles.settings}>
         <Text style={styles.subtle}>{state ? '已验证连接 · ' : ''}{session.server}</Text>
         <Action label="退出登录" onPress={() => onExit()} />
+      </View> : null}
+      {state && receipt ? <View style={styles.receipt}>
+        <Action label={receiptOpen ? '收起同步回执' : '查看同步回执'} onPress={() => setReceiptOpen(value => !value)} />
+        {receiptOpen ? <>
+          <Text style={styles.label}>{sites[receipt.site]}同步成功</Text>
+          <Text selectable style={styles.subtle}>
+            {new Date(receipt.receivedAt).toLocaleString('zh-CN')}{"\n"}
+            {`本页提取 ${receipt.extracted} 件\n服务端接受 ${receipt.found === null ? '未知' : `${receipt.found} 件`}`}
+            {receipt.requestId ? `\n请求 ID ${receipt.requestId}` : ''}
+          </Text>
+          {receiptSaveFailed ? <Text style={styles.error}>这次回执暂时只能在当前会话查看。</Text> : null}
+        </> : null}
       </View> : null}
       {state ? <>
         <View style={styles.mode}>
@@ -395,6 +415,7 @@ const styles = StyleSheet.create({
   brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   menma: { width: 48, height: 48, resizeMode: 'contain' },
   settings: { gap: 8, paddingVertical: 8 },
+  receipt: { alignItems: 'flex-start', paddingBottom: 8 },
   title: { color: ink, fontSize: 30, fontWeight: '800', letterSpacing: -0.7 },
   heading: { fontSize: 20, color: ink, fontWeight: '800' },
   label: { color: ink, fontSize: 14, fontWeight: '700', marginTop: 8 },

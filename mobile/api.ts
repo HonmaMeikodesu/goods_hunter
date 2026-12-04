@@ -1,5 +1,9 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { phoneSearchReceipt, type PhoneSearchReceipt } from './phone-search-receipt';
+import { createSessionStorage, type Session } from './session-storage';
+
+export type { Session } from './session-storage';
 
 export const sites = {
   Mercari: 'Mercari',
@@ -52,27 +56,25 @@ export type Product = {
   foundAt: string;
 };
 
-export type Session = { server: string; token: string };
-
-const sessionKey = 'goodsHunter.session';
+const sessions = createSessionStorage(SecureStore);
 
 export async function readSession(): Promise<Session | null> {
   if (Platform.OS === 'web') return null;
-  const saved = await SecureStore.getItemAsync(sessionKey);
-  if (!saved) return null;
-  const session = JSON.parse(saved) as Session;
+  const session = await sessions.read();
+  if (!session) return null;
   if (!/^[A-Za-z0-9_-]{43}$/.test(session.token)) {
     await saveSession(null);
     return null;
   }
-  return { server: serverAddress(session.server), token: session.token };
+  return { ...session, server: serverAddress(session.server) };
 }
 
 export async function saveSession(session: Session | null) {
   if (Platform.OS === 'web') return;
-  if (session) await SecureStore.setItemAsync(sessionKey, JSON.stringify(session));
-  else await SecureStore.deleteItemAsync(sessionKey);
+  await sessions.save(session);
 }
+
+export const savePhoneSearchReceipt = sessions.savePhoneSearchReceipt;
 
 export class ExpiredSession extends Error {}
 
@@ -103,13 +105,26 @@ export async function login(address: string, email: string, password: string, co
 }
 
 export async function request<T>(session: Session, route: string, body?: object): Promise<T> {
+  return (await requestResponse<T>(session, route, body)).reply.data;
+}
+
+export async function submitPhoneSearch(
+  session: Session, site: Site, body: { taskId: string; pageUrl: string; items: unknown[] },
+): Promise<PhoneSearchReceipt> {
+  const { response, reply } = await requestResponse<unknown>(
+    session, 'phone-search', site === 'Surugaya' ? body : { site, ...body },
+  );
+  return phoneSearchReceipt(site, body.items.length, reply, response.headers);
+}
+
+async function requestResponse<T>(session: Session, route: string, body?: object) {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (session.token) headers.Authorization = `Bearer ${session.token}`;
   if (body) headers['Content-Type'] = 'application/json';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let response: Response;
-  let reply: { code: string; data: T };
+  let reply: { code: string; data: T; msg?: unknown; requestId?: unknown };
   try {
     response = await fetch(`${session.server}/api/mobile/${route}`, {
       method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
@@ -125,8 +140,11 @@ export async function request<T>(session: Session, route: string, body?: object)
   if (reply.code === '030301') throw new Error('邮箱或密码错误。');
   if (reply.code === '040002') throw new Error('请先开启主动模式。');
   if (reply.code === '040003') throw new Error('连接验证失败，请核对连接码和服务地址。');
-  if (reply.code === '040004') throw new Error('手机搜索结果与当前任务的条件不匹配，请下拉刷新后重试。');
+  if (reply.code === '040004') {
+    const detail = route === 'phone-search' && typeof reply.msg === 'string' ? reply.msg.trim() : '';
+    throw new Error(detail || '手机搜索结果与当前任务的条件不匹配，请下拉刷新后重试。');
+  }
   if (route === 'phone-search' && ['030502', '030503'].includes(reply.code)) throw new Error('该定时任务已不可用，请下拉刷新。');
   if (!response.ok || reply.code !== '200') throw new Error('操作失败，请稍后重试。');
-  return reply.data;
+  return { response, reply };
 }

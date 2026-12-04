@@ -32,6 +32,8 @@ import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.uimanager.ViewManager
 import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -40,13 +42,17 @@ private const val REQUEST_PHONE_SEARCH = 7416
 private const val MAX_SEARCH_URL_CHARS = 4096
 private const val MAX_RESULT_CHARS = 150_000
 private const val MAX_EXTRACTION_REPLY_CHARS = MAX_RESULT_CHARS * 2 + 2048
-private const val MAX_STRUCTURE_REPLY_CHARS = 8192
+private const val MAX_DIAGNOSTIC_REPLY_CHARS = 8192
 private const val MAX_LINK_DIAGNOSTICS = 6
 private const val SEARCH_URL = "searchUrl"
 private const val PAGE_URL = "pageUrl"
 private const val ITEMS = "items"
 private const val DIAGNOSTIC_REPORT = "diagnosticReport"
 private const val MODULE_NAME = "GoodsHunterPhoneSearch"
+
+private enum class SearchAddressField(val label: String) {
+  SCHEME("协议"), USER_INFO("用户信息"), PORT("端口"), HOST("主机"), PATH("规范化路径"),
+}
 
 private enum class PhoneSite(
   val displayName: String,
@@ -91,21 +97,106 @@ private enum class PhoneSite(
     setOf("passport.goofish.com"),
   );
 
-  fun allowedPage(url: Uri) = url.scheme == "https" && url.userInfo == null && (url.port == -1 || url.port == 443) &&
-    (url.host == searchHost || url.host?.let(navigationHosts::contains) == true)
+  private fun invalidOrigin(url: Uri, allowNavigation: Boolean): SearchAddressField? = when {
+    url.scheme != "https" -> SearchAddressField.SCHEME
+    url.userInfo != null -> SearchAddressField.USER_INFO
+    url.port != -1 && url.port != 443 -> SearchAddressField.PORT
+    url.host != searchHost && !(allowNavigation && url.host?.let(navigationHosts::contains) == true) -> SearchAddressField.HOST
+    else -> null
+  }
 
-  fun searchPage(url: Uri): Boolean {
-    if (!allowedPage(url) || url.host != searchHost) return false
-    val path = url.encodedPath?.trimEnd('/') ?: return false
-    if (this != YAHOO_FLEAMARKET) return path == searchPath
+  fun allowedPage(url: Uri) = invalidOrigin(url, allowNavigation = true) == null
+
+  fun navigationFailure(url: Uri): SearchAddressField? = invalidOrigin(url, allowNavigation = true)
+
+  fun searchAddressFailure(url: Uri): SearchAddressField? {
+    invalidOrigin(url, allowNavigation = false)?.let { return it }
+    val path = normalizedSearchPath(url) ?: return SearchAddressField.PATH
+    if (this != YAHOO_FLEAMARKET) return if (path == searchPath) null else SearchAddressField.PATH
     val prefix = "$searchPath/"
     val keyword = path.removePrefix(prefix)
-    return path.startsWith(prefix) && keyword.isNotEmpty() && '/' !in keyword
+    return if (path.startsWith(prefix) && keyword.isNotEmpty() && '/' !in keyword) null else SearchAddressField.PATH
   }
+
+  fun searchPage(url: Uri) = searchAddressFailure(url) == null
 }
 
+private const val YAHOO_LOGIN_HOST = "login.yahoo.co.jp"
+private const val YAHOO_AUTHORIZATION_HOST = "auth.login.yahoo.co.jp"
+private const val YAHOO_ACCOUNT_HOST = "account.edit.yahoo.co.jp"
+private val yahooPublicHosts = setOf(
+  YAHOO_LOGIN_HOST, YAHOO_AUTHORIZATION_HOST, YAHOO_ACCOUNT_HOST,
+  "auctions.yahoo.co.jp", "page.auctions.yahoo.co.jp", "www.yahoo.co.jp", "yahoo.co.jp",
+)
+
+private fun yahooHTTPSHost(url: Uri, host: String): Boolean =
+  url.scheme == "https" && (url.encodedAuthority == host || url.encodedAuthority == "$host:443")
+
+private fun yahooSignInPage(url: Uri, continuing: Boolean): Boolean = when {
+  yahooHTTPSHost(url, YAHOO_LOGIN_HOST) -> true
+  !continuing -> false
+  yahooHTTPSHost(url, YAHOO_ACCOUNT_HOST) -> true
+  yahooHTTPSHost(url, YAHOO_AUTHORIZATION_HOST) -> url.encodedPath == "/yconnect/v2/authorization"
+  else -> false
+}
+
+private fun yahooAuctionReturn(url: Uri): Boolean =
+  yahooHTTPSHost(url, PhoneSite.YAHOO.searchHost) || yahooHTTPSHost(url, "page.auctions.yahoo.co.jp")
+
+private fun yahooSignInURL(taskURL: String): String =
+  Uri.parse("https://$YAHOO_LOGIN_HOST/config/login").buildUpon()
+    .appendQueryParameter(".src", "auc").appendQueryParameter(".intl", "jp")
+    .appendQueryParameter(".done", taskURL).build().toString()
+
+private fun yahooNavigationReport(url: Uri, authenticating: Boolean, redirect: Boolean): String = buildString {
+  val field = PhoneSite.YAHOO.navigationFailure(url)
+  val host = url.host?.takeIf(yahooPublicHosts::contains)
+  val reason = when {
+    field != null && field != SearchAddressField.HOST -> field.label
+    host != null && !yahooHTTPSHost(url, host) -> "主机或端口格式"
+    host == YAHOO_ACCOUNT_HOST || host == YAHOO_AUTHORIZATION_HOST -> "认证范围"
+    else -> SearchAddressField.HOST.label
+  }
+  val path = when (val path = url.encodedPath) {
+    "/", "/config/login", "/ncaptcha", "/yconnect/v2/authorization", "/address" -> path
+    else -> "已隐藏"
+  }
+  appendLine(if (authenticating) "Yahoo 登录／追加认证期间拦截了页面跳转" else "Yahoo 搜索期间拦截了页面跳转")
+  appendLine("失败字段　$reason")
+  appendLine("目标协议　" + when (url.scheme) {
+    "https", "http" -> url.scheme
+    null -> "缺省"
+    else -> "非网页协议"
+  })
+  appendLine("目标主机　${host ?: if (url.host == null) "缺省" else "其他主机（已隐藏）"}")
+  if (host != null) appendLine("目标路径　$path")
+  append("网页重定向　" + if (redirect) "是" else "否")
+}
+
+private fun normalizedSearchPath(url: Uri) = url.encodedPath?.trimEnd('/')
+
 private fun sameSearchPath(expected: Uri, actual: Uri) =
-  expected.encodedPath?.trimEnd('/') == actual.encodedPath?.trimEnd('/')
+  normalizedSearchPath(expected) == normalizedSearchPath(actual)
+
+private val publicPathSegments = setOf("search", "closedsearch", "category", "jp", "auction", "login", "order", "listpage", "list")
+
+private fun safeAddressValue(site: PhoneSite, url: Uri, field: SearchAddressField): String = when (field) {
+  SearchAddressField.SCHEME -> when (url.scheme) {
+    null -> "缺省"
+    "https", "http", "about" -> url.scheme.orEmpty()
+    else -> "其他协议"
+  }
+  SearchAddressField.USER_INFO -> if (url.userInfo == null) "无" else "存在（已隐藏）"
+  SearchAddressField.PORT -> if (url.port == -1) "缺省（HTTPS 443）" else url.port.toString()
+  SearchAddressField.HOST -> url.host?.let { host ->
+    host.takeIf { it == site.searchHost || it in site.navigationHosts } ?: "其他主机（已隐藏）"
+  } ?: "缺省"
+  SearchAddressField.PATH -> normalizedSearchPath(url)?.let { path ->
+    if (path.isEmpty()) "空路径" else path.split('/').joinToString("/") { segment ->
+      if (segment.isEmpty() || segment.lowercase() in publicPathSegments) segment else "{段:${segment.length}}"
+    }
+  } ?: "缺省"
+}
 
 private fun phoneSite(url: String): PhoneSite? {
   if (url.length > MAX_SEARCH_URL_CHARS) return null
@@ -137,12 +228,378 @@ private fun decodeQueryComponent(value: String): String? = try {
 
 private data class EncodedSearchField(val name: String, val value: String)
 
-private fun searchCheckParameters(site: PhoneSite, url: Uri): Map<String, List<EncodedSearchField>> =
+private fun searchCheckParameters(keys: Set<String>, url: Uri): Map<String, List<EncodedSearchField>> =
   url.encodedQuery.orEmpty().splitToSequence('&').mapNotNull { field ->
     val encodedKey = field.substringBefore('=')
     val key = decodeQueryComponent(encodedKey)
-    if (key == null || key !in site.searchCheckLabels) null else key to EncodedSearchField(encodedKey, field.substringAfter('=', ""))
+    if (key == null || key !in keys) null else key to EncodedSearchField(encodedKey, field.substringAfter('=', ""))
   }.groupBy({ it.first }, { it.second })
+
+private data class YahooResultPath(val keyword: String?, val category: String?)
+
+private fun yahooResultPath(url: Uri): YahooResultPath? {
+  val prefix = "${PhoneSite.YAHOO.searchPath}/"
+  val path = normalizedSearchPath(url)?.takeIf { it.startsWith(prefix) } ?: return null
+  val parts = path.removePrefix(prefix).split('/', limit = 3)
+  if (parts.size != 2 || parts.any(String::isEmpty)) return null
+  return YahooResultPath(
+    parts[0].replace("+", "%2B").let(::decodeQueryComponent),
+    parts[1].takeIf { it.all { digit -> digit in '0'..'9' } },
+  )
+}
+
+private fun yahooAlternatePath(site: PhoneSite, url: Uri): YahooResultPath? =
+  if (site == PhoneSite.YAHOO && site.allowedPage(url) && url.host == site.searchHost) yahooResultPath(url) else null
+
+private fun yahooQuery(url: Uri): Map<String, String>? {
+  val values = mutableMapOf<String, String>()
+  for (field in url.encodedQuery.orEmpty().split('&')) {
+    if (field.isEmpty()) continue
+    if (';' in field) return null
+    val key = decodeQueryComponent(field.substringBefore('=')) ?: return null
+    val value = decodeQueryComponent(field.substringAfter('=', "")) ?: return null
+    if (values.put(key, value) != null) return null
+  }
+  return values
+}
+
+private fun yahooAlternateMismatch(expected: Uri, actual: Uri, path: YahooResultPath): String? {
+  val task = yahooQuery(expected) ?: return "任务参数无效"
+  val page = yahooQuery(actual) ?: return "页面参数重复或编码无效"
+  val category = task["auccat"].orEmpty().ifEmpty { "0" }
+  if (path.keyword.isNullOrEmpty() || path.keyword != task["p"] || path.keyword != task["va"]) return "路径关键词与任务不一致"
+  if (path.category != category) return "路径分类与任务不一致"
+  if (page["p"]?.let { it != path.keyword } == true) return "关键词参数与路径冲突"
+  if (page["auccat"]?.let { it.ifEmpty { "0" } != category } == true) return "分类参数与路径冲突"
+  if (page["s1"].isNullOrEmpty() || page["o1"].isNullOrEmpty()) return "页面缺少排序参数，无法确认是「新着順」"
+  val defaults = PhoneSite.YAHOO.searchDefaults
+  if (listOf("b", "n").any { key ->
+      (task[key] ?: defaults[key]) != defaults[key] || (page[key] ?: defaults[key]) != defaults[key]
+    }) return "分页与任务不一致"
+  if (page["s1"] != task["s1"] || page["o1"] != task["o1"]) return "排序与任务不一致"
+  if (page.keys.any { it !in task && it !in defaults }) return "页面含任务之外的筛选参数"
+  for ((key, value) in task) {
+    if (key in defaults) continue // The path, pagination and sort were checked above.
+    if (page[key] != value) return "筛选参数 $key 与任务不一致"
+  }
+  return null
+}
+
+private fun yahooCompleteParametersTarget(expected: Uri, actual: Uri): String? {
+  val site = PhoneSite.YAHOO
+  if (!site.searchPage(expected)) return null
+  val path = yahooAlternatePath(site, actual) ?: return null
+  val target = expected.buildUpon().encodedPath(actual.encodedPath).fragment(null).build()
+  return target.toString().takeIf {
+    it.length <= MAX_SEARCH_URL_CHARS && yahooAlternateMismatch(expected, target, path) == null
+  }
+}
+
+private fun yahooTaskPageTarget(expected: Uri): String? {
+  val site = PhoneSite.YAHOO
+  if (!site.searchPage(expected)) return null
+  val query = yahooQuery(expected) ?: return null
+  val keyword = query["p"]?.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: return null
+  val category = query["auccat"].orEmpty().ifEmpty { "0" }
+  val target = expected.buildUpon().encodedPath(site.searchPath).appendPath(keyword).appendPath(category).fragment(null).build()
+  val path = yahooAlternatePath(site, target) ?: return null
+  return target.toString().takeIf {
+    it.length <= MAX_SEARCH_URL_CHARS && yahooAlternateMismatch(expected, target, path) == null
+  }
+}
+
+private fun yahooExpectedConditions(startURL: String): JSONObject {
+  val expected = yahooQuery(Uri.parse(startURL)).orEmpty()
+  return JSONObject().apply {
+    for (key in listOf("p", "va", "s1", "o1")) put(key, expected[key])
+  }
+}
+
+private fun yahooControlTarget(expected: Uri, actual: Uri, changes: Map<String, String>): String? {
+  val site = PhoneSite.YAHOO
+  val path = yahooAlternatePath(site, actual) ?: return null
+  if (!site.searchPage(expected) || yahooAlternateMismatch(expected, actual, path) != null) return null
+  val current = yahooQuery(actual) ?: return null
+  if (current["s1"] != "new" || current["o1"] != "d" || !current.keys.containsAll(changes.keys)) return null
+  val query = actual.encodedQuery ?: return null
+  val changed = query.split('&').joinToString("&") { field ->
+    val value = decodeQueryComponent(field.substringBefore('='))?.let(changes::get)
+    if (value == null) field else field.substringBefore('=') + "=" + URLEncoder.encode(value, Charsets.UTF_8.name())
+  }
+  return actual.buildUpon().encodedQuery(changed).fragment(null).build().toString()
+    .takeIf { it.length <= MAX_SEARCH_URL_CHARS }
+}
+
+private fun yahooProbeAddressMatches(target: Uri, actual: Uri): Boolean {
+  val site = PhoneSite.YAHOO
+  if (yahooAlternatePath(site, target) == null || yahooAlternatePath(site, actual) == null ||
+      !sameSearchPath(target, actual)) return false
+  val requested = yahooQuery(target) ?: return false
+  return yahooQuery(actual) == requested
+}
+
+private fun yahooReadOnlyReport(expected: Uri, actual: Uri): String = buildString {
+  val site = PhoneSite.YAHOO
+  val path = normalizedSearchPath(actual)
+  val fieldsInPath = yahooResultPath(actual)
+  val pathKeyword = fieldsInPath?.keyword
+  val pathCategory = fieldsInPath?.category
+  val keyword = searchValue(site, expected, "p")
+  val category = searchValue(site, expected, "auccat").orEmpty().ifEmpty { "0" }
+  fun pathState(value: String?, task: String?) = when {
+    path == site.searchPath -> "缺省"
+    value != null && value == task -> "匹配"
+    else -> "冲突"
+  }
+  appendLine("路径关键词　${pathState(pathKeyword, keyword)}")
+  appendLine("路径分类　${pathState(pathCategory, category)}")
+
+  val keys = setOf("p", "va", "auccat", "b", "n", "s1", "o1", "is_postage_mode", "dest_pref_code", "exflg", "rc_ng")
+  val fields = searchCheckParameters(keys, actual)
+  for (key in keys) {
+    val entries = fields[key].orEmpty()
+    val value = entries.singleOrNull()?.value?.let(::decodeQueryComponent)
+    val task = when (key) {
+      "va" -> expected.getQueryParameter("va") ?: keyword
+      "auccat" -> category
+      else -> searchValue(site, expected, key)
+    }
+    val pathValue = when (key) {
+      "p", "va" -> pathKeyword
+      "auccat" -> pathCategory
+      else -> null
+    }
+    val normalized = if (key == "auccat") value?.ifEmpty { "0" } else value
+    val status = when {
+      entries.isEmpty() -> "缺省"
+      normalized == null || normalized != task || (pathValue != null && normalized != pathValue) -> "冲突"
+      else -> "匹配"
+    }
+    appendLine("$key　$status")
+  }
+}
+
+private fun yahooParameterSummary(expected: Uri, url: Uri): String? {
+  val task = yahooQuery(expected) ?: return null
+  val query = yahooQuery(url) ?: return null
+  return listOf("s1", "o1", "va").joinToString(" · ") { key ->
+    val value = query[key]
+    "$key " + when {
+      value == null -> "缺省"
+      value == task[key] -> "匹配"
+      else -> "冲突"
+    }
+  }
+}
+
+private fun yahooOriginalAddressReport(expected: Uri, page: String, original: String?): String {
+  val unknown = "WebView 原始搜索地址　未知"
+  if (original == null || original.length > MAX_SEARCH_URL_CHARS) return unknown
+  val site = PhoneSite.YAHOO
+  val url = Uri.parse(original)
+  if (!site.searchPage(url) && yahooAlternatePath(site, url) == null) return unknown
+  val fields = yahooParameterSummary(expected, url) ?: return "WebView 原始搜索地址　参数无效"
+  return "WebView 原始地址与落地地址　" + (if (original == page) "一致" else "不同") + "\n$fields"
+}
+
+private fun yahooResultStateSummary(result: JSONObject): String = buildString {
+  fun state(value: JSONObject, key: String) = when (value.optString(key)) {
+    "match" -> "匹配"
+    "missing" -> "缺省"
+    "conflict" -> "冲突"
+    else -> "未知"
+  }
+  fun requestSummary(heading: String, request: JSONObject) {
+    appendLine(heading + "　排序参数 " + state(request, "sort") + " · va " + state(request, "va"))
+  }
+  val visibleResults = result.optBoolean("visibleResults")
+  appendLine("可识别的拍卖结果　" + if (visibleResults) "有" else "未识别")
+  when (result.optString("emptyState")) {
+    "exact" -> appendLine("站方无结果提示　没有匹配商品")
+    "fallback" -> appendLine("站方无结果提示　已放宽关键词或显示替代结果")
+    else -> if (!visibleResults) appendLine("站方无结果提示　未确认")
+  }
+  val applied = result.optJSONObject("appliedListing")
+  val association = when (applied?.optString("association")) {
+    "ordered" -> "商品及顺序对应"
+    "projected" -> "可见商品及顺序对应"
+    "empty" -> "站方确认无匹配商品"
+    else -> null
+  }
+  appendLine("与当前列表绑定的站方状态　" + (association ?: "未知"))
+  val sort = if (association == null) "未知" else when (applied?.optString("mode")) {
+    "newest" -> "新着順"
+    "ending-soon" -> "残り時間の短い順"
+    "recommended" -> "おすすめ順"
+    "other" -> "其他排序"
+    else -> if (applied?.optString("sort") == "match") "新着順" else "未知"
+  }
+  val keyword = if (association == null) "未知" else when (applied?.optString("query")) {
+    "match" -> "匹配"
+    "different" -> "冲突"
+    else -> "未知"
+  }
+  appendLine("站方结果排序　$sort · 应用的搜索关键词　$keyword")
+  val comparison = when (result.optString("listComparison")) {
+    "first" -> "已记下本次商品顺序"
+    "same" -> "商品及顺序相同"
+    "changed" -> "商品或顺序有变化"
+    else -> "未知"
+  }
+  appendLine("和上一次列表采样对照　$comparison")
+  result.optJSONObject("cardTiming")?.let { timing ->
+    val visible = timing.optInt("visible", -1)
+    val usable = timing.optInt("usable", -1)
+    if (visible in 1..120 && usable in 0..visible) {
+      appendLine("拍卖卡片时间字段覆盖　$usable / $visible")
+      val pairs = usable * (usable - 1) / 2
+      fun orderSummary(label: String, inversions: String, ties: String) {
+        val reverse = timing.optInt(inversions, -1)
+        val equal = timing.optInt(ties, -1)
+        if (pairs > 0 && reverse in 0..pairs && equal in 0..pairs - reverse) {
+          appendLine("$label　逆序 $reverse · 并列 $equal · 共 $pairs 对")
+        }
+      }
+      orderSummary("卡片 end 升序", "endAscendingInversions", "endTies")
+      orderSummary("卡片 st 降序（字段语义待证实）", "stDescendingInversions", "stTies")
+      val legacy = timing.optInt("legacyCompared", -1)
+      val mismatches = timing.optInt("legacyMismatches", -1)
+      if (legacy in 1..visible && mismatches in 0..legacy) {
+        appendLine("同商品结束时间交叉校对　${legacy - mismatches} / $legacy 一致")
+      }
+    }
+  }
+  val structuredList = when (result.optString("structuredList")) {
+    "match" -> "商品及顺序对应"
+    "conflict" -> "只找到与当前列表不同的数据"
+    "missing" -> "缺省"
+    else -> "未知"
+  }
+  appendLine("页面内结构化商品列表　$structuredList")
+  val inlineJSON = result.optInt("inlineJSON", -1)
+  if (inlineJSON in 0..999) appendLine("页面内 JSON 脚本数　$inlineJSON")
+  result.optJSONObject("inlineState")?.let { inline ->
+    val marker = if (inline.optString("marker") == "next") "__NEXT_DATA__" else "普通 JSON"
+    val scan = when (inline.optString("scan")) {
+      "complete" -> "读取完成"
+      "limited" -> "超出采样范围"
+      "invalid" -> "格式无效"
+      else -> "未知"
+    }
+    appendLine("页面 JSON 结构　$marker · $scan")
+    fun knownFields(key: String): String? = inline.optJSONArray(key)?.let { fields ->
+      val observed = (0 until minOf(fields.length(), 8)).map(fields::optString).toSet()
+      val names = listOf("s1", "o1", "va", "sort", "sortBy", "sortOrder", "keyword", "searchParams")
+        .filter { it in observed }
+      names.joinToString("、").ifEmpty { "无" }
+    }
+    knownFields("fields")?.let { appendLine("JSON 已识别字段　$it") }
+    if (marker == "__NEXT_DATA__") {
+      appendLine("JSON 导航 query 字段　" + (knownFields("rootQueryFields") ?: "未知"))
+      appendLine("JSON pageProps 字段　" + (knownFields("pagePropsFields") ?: "未知"))
+      val total = inline.optInt("pagePropsTotal", -1)
+      val covered = inline.optInt("pagePropsCovered", -1)
+      if (total in 1..120 && covered in 0..total) {
+        appendLine("JSON pageProps 可见商品覆盖　$covered / $total")
+      } else {
+        appendLine("JSON pageProps 可见商品覆盖　未知")
+      }
+    }
+    val association = inline.optString("association")
+    val rows = when (association) {
+      "ordered" -> "有一组候选与当前列表完全同序"
+      "projected" -> "有一组较长候选筛出可见商品后完全同序"
+      "reordered" -> "商品相同，顺序不同"
+      "partial" -> "仅对应部分商品"
+      "ambiguous" -> "多组候选与当前列表同序"
+      "none" -> "未找到对应的商品序列"
+      else -> "未知"
+    }
+    appendLine("JSON 商品序列　$rows")
+    val sourceArrayTotal = inline.optInt("sourceArrayTotal", -1)
+    if (association == "projected" && sourceArrayTotal in 2..240) {
+      appendLine("JSON 同序候选原数组　$sourceArrayTotal 行")
+    }
+    val comparedArrays = inline.optInt("comparedArrays", -1)
+    val oversizedArrays = inline.optInt("oversizedArrays", -1)
+    if (comparedArrays in 0..8000 && oversizedArrays in 0..8000) {
+      appendLine("JSON 已对照数组　$comparedArrays · 超长未对照 $oversizedArrays")
+    }
+    if (association == "ordered" || association == "projected") {
+      fun sortShape(type: String) = when (type) {
+        "string" -> "文本"
+        "number" -> "数字"
+        "boolean" -> "布尔值"
+        "object" -> "对象"
+        "array" -> "数组"
+        "null" -> "空值"
+        "ambiguous" -> "多组，无法区分"
+        else -> "缺省"
+      }
+      appendLine("同组 JSON sort 类型　" + sortShape(inline.optString("sourceSort")))
+      when (inline.optString("conditions")) {
+        "present" -> requestSummary("同组 JSON 候选参数", inline)
+        "ambiguous" -> appendLine("同组 JSON 候选参数　多组，无法区分")
+        else -> appendLine("同组 JSON 候选参数　缺省")
+      }
+      inline.optJSONObject("sortProbe")?.let { sort ->
+        val depth = sort.optInt("depth", -1)
+        val candidate = when (sort.optString("state")) {
+          "observed" -> if (depth in 0..4) "向上 $depth 层 · " + sortShape(sort.optString("kind")) else "未知"
+          "missing" -> "附近缺省"
+          "ambiguous" -> "同一层有多组候选"
+          "limited" -> "超出采样范围"
+          else -> "未知"
+        }
+        appendLine("列表附近 sort 候选　$candidate")
+        val comparison = when (sort.optString("comparison")) {
+          "first" -> "已记下本次状态"
+          "same" -> "同一位置，值相同"
+          "changed" -> "同一位置，值有变化"
+          "location-changed" -> "来源位置有变化"
+          else -> "未知"
+        }
+        appendLine("sort 候选与对照基线　$comparison")
+      }
+    }
+  }
+  val pageData = result.optJSONObject("pageData")
+  if (pageData != null) {
+    val association = pageData.optString("association")
+    val description = when (association) {
+      "all" -> "商品及顺序对应"
+      "partial" -> "仅对应部分商品"
+      "conflict" -> "商品或顺序不对应"
+      else -> "缺省"
+    }
+    appendLine("站方 pageData 商品摘要　$description")
+    if (association == "all" || association == "partial") {
+      appendLine("pageData 导航关键词　" + state(pageData, "keyword"))
+      requestSummary("pageData 导航参数", pageData)
+    }
+  }
+  val navigation = result.optJSONObject("navigation")
+  if (navigation != null) {
+    val address = when (navigation.optString("address")) {
+      "same" -> "一致"
+      "different" -> "不同"
+      else -> "未知"
+    }
+    appendLine("文档导航与当前地址　$address")
+    val redirects = navigation.optInt("redirects", -1)
+    if (redirects in 0..999) appendLine("文档可见重定向次数　$redirects")
+    requestSummary("文档导航请求", navigation)
+  } else {
+    appendLine("文档导航请求　未知")
+  }
+  val sameSiteRequests = result.optInt("sameSiteRequests", -1)
+  val searchRequests = result.optInt("searchRequests", -1)
+  if (sameSiteRequests in 0..999 && searchRequests in 0..sameSiteRequests) {
+    appendLine("本次文档同站请求　$sameSiteRequests · 搜索路由候选 $searchRequests")
+    if (searchRequests == 1) result.optJSONObject("request")?.let { requestSummary("唯一候选请求", it) }
+    appendLine("请求记录与当前列表的对应关系尚未核实。")
+  }
+}
 
 private fun searchCheckReport(site: PhoneSite, startURL: String, pageURL: String): String = buildString {
   appendLine("页面加载完成 · App 内网页")
@@ -153,8 +610,19 @@ private fun searchCheckReport(site: PhoneSite, startURL: String, pageURL: String
   }
   val expected = Uri.parse(startURL)
   val actual = Uri.parse(pageURL)
-  if (!site.searchPage(actual)) {
-    append("未通过：页面来源或路径不符")
+  yahooAlternatePath(site, actual)?.let { alternate ->
+    val mismatch = yahooAlternateMismatch(expected, actual, alternate)
+    appendLine(if (mismatch == null) "通过" else "未通过：$mismatch")
+    append(yahooReadOnlyReport(expected, actual))
+    return@buildString
+  }
+  val addressFailure = site.searchAddressFailure(actual)
+  if (addressFailure != null) {
+    appendLine("未通过：页面地址校验失败")
+    appendLine("首个失败字段　${addressFailure.label}")
+    appendLine("任务　${safeAddressValue(site, expected, addressFailure)}")
+    appendLine("页面　${safeAddressValue(site, actual, addressFailure)}")
+    append("站点验证和商品列表　未检查")
     return@buildString
   }
   if (!sameSearchPath(expected, actual)) {
@@ -162,8 +630,8 @@ private fun searchCheckReport(site: PhoneSite, startURL: String, pageURL: String
     return@buildString
   }
 
-  val expectedFields = searchCheckParameters(site, expected)
-  val actualFields = searchCheckParameters(site, actual)
+  val expectedFields = searchCheckParameters(site.searchCheckLabels.keys, expected)
+  val actualFields = searchCheckParameters(site.searchCheckLabels.keys, actual)
   val firstMismatch = site.searchDefaults.keys.firstOrNull { searchMismatch(site, expected, actual, it) != null }
   if (firstMismatch == null) {
     appendLine("通过")
@@ -226,6 +694,14 @@ private val extractionFailures = mapOf(
   "invalid-cards" to "商品名称或详情链接无效",
   "invalid-prices" to "未读取到有效的商品价格",
   "invalid-search-state" to "结果页状态或页码与当前任务不一致",
+  "yahoo-applied-missing-state" to "未找到雅虎当前结果的已应用搜索条件",
+  "yahoo-applied-task-condition" to "雅虎任务的关键词或排序条件无法核对",
+  "yahoo-applied-loading" to "雅虎结果页正在加载",
+  "yahoo-applied-metadata" to "雅虎当前结果的搜索状态无法核对",
+  "yahoo-applied-sort" to "雅虎当前结果未按任务要求的新着順排列",
+  "yahoo-applied-query" to "雅虎当前结果使用的关键词与任务不一致",
+  "yahoo-applied-list" to "雅虎站方数据与当前可见列表不一致",
+  "yahoo-applied-empty-unverified" to "雅虎尚未确认当前任务无匹配商品",
   "script-error" to "读取脚本异常",
   "too-large" to "商品回包超过长度上限",
 )
@@ -311,9 +787,13 @@ private fun extractionSummary(outcome: String, report: JSONObject?): String = bu
   appendLine("验证节点　${count("verificationMarkers")} · 可见 ${count("visibleVerificationMarkers")}")
   appendLine("结果容器存在　${flag("resultContainer")}")
   appendLine("候选卡片　${count("candidates")} · 可见 ${count("visibleCards")}")
+  if (report?.opt("yahooApplied") == true) appendLine("雅虎站方结果校验　新着順及搜索关键词已核对")
   appendLine("名称无效　${count("invalidNames")} · 详情链接无效 ${count("invalidLinks")}")
   if (report?.has("invalidPrices") == true) appendLine("价格无效　${count("invalidPrices")}")
   if (report?.has("skippedCards") == true) appendLine("已略过卡片　${count("skippedCards")}")
+  if (report?.has("skippedSoldOut") == true) {
+    appendLine("售罄　${count("skippedSoldOut")} · 需站点确认　${count("skippedAdultConfirmation")}")
+  }
   append("商品回包字符数　${count("payloadChars")} · 上限 $MAX_RESULT_CHARS")
   appendRejectedLinks(report)
 }
@@ -341,6 +821,10 @@ private fun structureSummary(report: JSONObject): String = buildString {
 
 private fun decodeScriptText(raw: String?): String? =
   raw?.let { runCatching { JSONTokener(it).nextValue() as? String }.getOrNull() }
+
+private fun decodeDiagnosticReply(raw: String?): JSONObject? =
+  decodeScriptText(raw)?.takeIf { it.length <= MAX_DIAGNOSTIC_REPLY_CHARS }
+    ?.let { runCatching { JSONObject(it) }.getOrNull() }
 
 @ReactModule(name = MODULE_NAME)
 class PhoneSearchModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
@@ -401,6 +885,19 @@ class PhoneSearchPackage : ReactPackage {
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
 }
 
+private enum class YahooProbe(val heading: String) {
+  ORIGINAL("原任务入口 · 仅诊断"),
+  COMPLETE("完整参数入口 · 仅诊断"),
+  ENDING_SOON("结束时间排序对照 · 仅诊断"),
+  KEYWORD("关键词条件对照 · 仅诊断"),
+  RESTORED("恢复完整参数基线 · 仅诊断"),
+}
+
+private data class YahooComparison(val baseline: String, val target: String, val list: String, val sort: JSONObject?)
+
+private fun diagnosticFingerprint(value: String?): String? =
+  value?.takeIf { it.length == 8 && it.all { digit -> digit in '0'..'9' || digit in 'a'..'f' } }
+
 class PhoneSearchActivity : Activity() {
   private lateinit var browser: WebView
   private lateinit var message: TextView
@@ -412,6 +909,18 @@ class PhoneSearchActivity : Activity() {
   private var addressReport: String? = null
   private var latestExtraction: String? = null
   private var structurePage: String? = null
+  private val yahooListSalt by lazy { UUID.randomUUID().toString() }
+  private var yahooListFingerprint: String? = null
+  private var yahooPreviousSortProbe: JSONObject? = null
+  private var yahooComparison: YahooComparison? = null
+  private var yahooRedirectTarget: Uri? = null
+  private var yahooDocumentRedirect: Uri? = null
+  private var yahooProbe: YahooProbe? = null
+  private val yahooProbeOnly get() = yahooProbe != null
+  private var yahooProbeAwaitingCommit = false
+  private var yahooSigningIn = false
+  private var yahooReturnRetried = false
+  private var yahooBlockedNavigation: String? = null
   private var navigation = 0
   private var loadFailed = false
 
@@ -439,7 +948,12 @@ class PhoneSearchActivity : Activity() {
       setOnClickListener {
         stopStructurePicking()
         searchCheck.visibility = View.GONE
-        browser.loadUrl(startURL)
+        yahooSigningIn = false
+        yahooReturnRetried = false
+        yahooBlockedNavigation = null
+        if (yahooProbeOnly) yahooProbe = YahooProbe.ORIGINAL
+        yahooComparison = null
+        loadSearchPage(if (yahooProbeOnly) startURL else taskPageURL())
       }
     })
     extract = Button(this).apply {
@@ -459,12 +973,31 @@ class PhoneSearchActivity : Activity() {
           extract.isEnabled = true
           message.text = "已取消商品结构采样。"
         } else {
-          val report = listOfNotNull(latestExtraction, addressReport).joinToString("\n\n")
+          val report = listOfNotNull(yahooBlockedNavigation, latestExtraction, addressReport).joinToString("\n\n")
           if (report.isNotEmpty()) showDiagnostic("搜索校验", report, offerStructure = canSampleStructure())
         }
       }
     }
-    root.addView(searchCheck)
+    if (site == PhoneSite.XIANYU || site == PhoneSite.YAHOO) {
+      val diagnostics = LinearLayout(this)
+      diagnostics.addView(searchCheck)
+      diagnostics.addView(Button(this).apply {
+        text = "只读诊断"
+        setOnClickListener { inspectCurrentPage() }
+      })
+      if (site == PhoneSite.YAHOO) diagnostics.addView(Button(this).apply {
+        text = "登录 Yahoo"
+        setOnClickListener {
+          if (yahooProbeOnly || yahooSigningIn || !extract.isEnabled) return@setOnClickListener
+          yahooSigningIn = true
+          yahooReturnRetried = false
+          loadSearchPage(yahooSignInURL(taskPageURL()))
+        }
+      })
+      root.addView(diagnostics)
+    } else {
+      root.addView(searchCheck)
+    }
     root.addView(browser, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     setContentView(root)
     browser.setOnTouchListener pick@{ _, event ->
@@ -476,7 +1009,23 @@ class PhoneSearchActivity : Activity() {
       true
     }
     configureBrowser()
-    browser.loadUrl(startURL)
+    loadSearchPage(taskPageURL())
+  }
+
+  private fun taskPageURL(): String =
+    if (site == PhoneSite.YAHOO) yahooTaskPageTarget(Uri.parse(startURL)) ?: startURL else startURL
+
+  private fun loadSearchPage(url: String) {
+    yahooRedirectTarget = null
+    yahooDocumentRedirect = null
+    yahooProbeAwaitingCommit = yahooProbeOnly
+    browser.loadUrl(url)
+  }
+
+  private fun blockYahooNavigation(url: Uri, redirect: Boolean) {
+    yahooBlockedNavigation = yahooNavigationReport(url, yahooSigningIn, redirect)
+    message.text = "Yahoo 网页跳转已拦截，点「查看搜索校验」了解原因。"
+    searchCheck.visibility = View.VISIBLE
   }
 
   @Suppress("SetJavaScriptEnabled")
@@ -490,13 +1039,31 @@ class PhoneSearchActivity : Activity() {
     }
     browser.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        if (!request.isForMainFrame || site.allowedPage(request.url)) return false
+        if (!request.isForMainFrame) return false
+        val url = request.url
+        if (site == PhoneSite.YAHOO) {
+          // Android reports redirect destinations on main-frame navigations.
+          yahooRedirectTarget = url.takeIf {
+            request.isRedirect && (site.searchPage(it) || yahooAlternatePath(site, it) != null)
+          }
+          if (yahooSignInPage(url, yahooSigningIn)) {
+            yahooSigningIn = true
+            return false
+          }
+          if (yahooAuctionReturn(url)) return false
+          blockYahooNavigation(url, request.isRedirect)
+          return true
+        }
+        if (site.allowedPage(url)) return false
         message.text = "该链接会离开${site.displayName}，可返回任务使用「去原站搜索」。"
         return true
       }
 
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         navigation++
+        yahooDocumentRedirect = null
+        yahooBlockedNavigation = null
+        if (site == PhoneSite.YAHOO && yahooSignInPage(Uri.parse(url), yahooSigningIn)) yahooSigningIn = true
         stopStructurePicking()
         loadFailed = false
         addressReport = null
@@ -504,17 +1071,54 @@ class PhoneSearchActivity : Activity() {
         searchCheck.visibility = View.GONE
         message.text = "正在加载页面…"
         extract.isEnabled = true
+        if (site == PhoneSite.YAHOO) {
+          val page = Uri.parse(url)
+          if (!yahooAuctionReturn(page) && !yahooSignInPage(page, yahooSigningIn)) {
+            view.stopLoading()
+            blockYahooNavigation(page, redirect = false)
+          }
+        }
+      }
+
+      override fun onPageCommitVisible(view: WebView, url: String) {
+        if (site == PhoneSite.YAHOO) {
+          yahooDocumentRedirect = yahooRedirectTarget?.takeIf { it.toString() == url }
+          yahooRedirectTarget = null
+          yahooProbeAwaitingCommit = false
+        }
       }
 
       override fun onPageFinished(view: WebView, url: String) {
         if (isFinishing || loadFailed || url != view.url || !extract.isEnabled) return
-        addressReport = searchCheckReport(site, startURL, url)
-        searchCheck.visibility = View.VISIBLE
-        if (!matchesSavedSearch(url)) {
+        if (site == PhoneSite.YAHOO) {
+          if (yahooBlockedNavigation != null) return
+          val page = Uri.parse(url)
+          if (yahooSignInPage(page, yahooSigningIn)) {
+            message.text = "请在 Yahoo 网页内完成登录和追加认证。返回原任务后可以提取。"
+            return
+          }
+          if (yahooSigningIn && yahooAuctionReturn(page)) {
+            yahooSigningIn = false
+            if (!yahooProbeOnly && !matchesSavedSearch(url) && !yahooReturnRetried) {
+              yahooReturnRetried = true
+              message.text = "Yahoo 已返回拍卖站，正在恢复原任务…"
+              loadSearchPage(taskPageURL())
+              return
+            }
+          }
+          if (matchesSavedSearch(url)) yahooReturnRetried = false
+        }
+        if (!yahooProbeOnly && !matchesSavedSearch(url)) {
           showPageMismatch(url)
           return
         }
-        message.text = "可先完成网页验证或登录。看到搜索结果后，点「提取本页」。"
+        addressReport = searchCheckReport(site, startURL, url)
+        searchCheck.visibility = View.VISIBLE
+        message.text = if (yahooProbeOnly) {
+          "当前页面仅供诊断。点「只读诊断」查看结果，关闭后可重新打开原任务。"
+        } else {
+          "可先完成网页验证或登录。看到搜索结果后，点「提取本页」。"
+        }
       }
 
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -541,7 +1145,9 @@ class PhoneSearchActivity : Activity() {
     message.text = reason
   }
 
-  private fun showDiagnostic(title: String, report: String, offerStructure: Boolean = false) {
+  private fun showDiagnostic(
+    title: String, report: String, offerStructure: Boolean = false, compareYahooRoute: Pair<String, () -> Unit>? = null,
+  ) {
     val dialog = AlertDialog.Builder(this)
       .setTitle(title)
       .setMessage(report)
@@ -550,12 +1156,195 @@ class PhoneSearchActivity : Activity() {
           .setPrimaryClip(ClipData.newPlainText(title, report))
       }
       .setPositiveButton("关闭", null)
-    if (offerStructure) dialog.setNegativeButton("采样商品结构") { _, _ -> startStructurePicking() }
+    if (compareYahooRoute != null) {
+      dialog.setNegativeButton(compareYahooRoute.first) { _, _ -> compareYahooRoute.second() }
+    } else if (offerStructure) {
+      dialog.setNegativeButton("采样商品结构") { _, _ -> startStructurePicking() }
+    }
     dialog.show()
   }
 
+  private fun inspectCurrentPage() {
+    if (loadFailed) return
+    val page = browser.url
+    if (page == null || page.length > MAX_SEARCH_URL_CHARS || yahooProbeAwaitingCommit || !extract.isEnabled) {
+      message.text = "请等当前任务的网页加载完成后再检查。"
+      return
+    }
+    if (site == PhoneSite.YAHOO) {
+      val actual = Uri.parse(page)
+      if (!site.searchPage(actual) && yahooAlternatePath(site, actual) == null) {
+        message.text = "请回到雅虎拍卖的搜索结果页。"
+        return
+      }
+      readYahooResultState(page)
+    } else if (site == PhoneSite.XIANYU && matchesSavedSearch(page)) {
+      readXianyuTitleLengths(page)
+    } else {
+      message.text = "请回到当前任务的第一页。"
+    }
+  }
+
+  private fun readYahooResultState(page: String) {
+    val expected = Uri.parse(startURL)
+    val baseline = yahooComparison
+    val probeMode = yahooProbe
+    val requested = yahooExpectedConditions(startURL)
+    val sample = JSONObject().put("url", page).put("kind", "yahoo-result-state").put("expected", requested)
+      .put("listSalt", yahooListSalt)
+      .put("previousList", if (baseline != null) baseline.list else yahooListFingerprint)
+      .put("previousSortProbe", if (baseline != null) baseline.sort else yahooPreviousSortProbe)
+    val generation = navigation
+    val priorMessage = message.text
+    val actual = Uri.parse(page)
+    fun stillAtSample() = !isFinishing && !isDestroyed && browser.url == page && navigation == generation && !loadFailed
+    val redirect = yahooDocumentRedirect ?: yahooRedirectTarget?.takeIf { it.toString() == page }
+    val address = buildString {
+      appendLine(probeMode?.heading ?: "原任务入口")
+      append(yahooReadOnlyReport(expected, actual))
+      if (baseline != null) {
+        val (heading, target) = when (probeMode) {
+          YahooProbe.ENDING_SOON -> "与结束时间对照请求核对" to baseline.target
+          YahooProbe.KEYWORD -> "与关键词条件对照请求核对" to baseline.target
+          else -> "与恢复基线请求核对" to baseline.baseline
+        }
+        val matches = yahooProbeAddressMatches(Uri.parse(target), actual)
+        appendLine(heading + "　" + if (matches) "路径及所有参数匹配" else "路径或参数有变化")
+      }
+      appendLine(yahooOriginalAddressReport(expected, page, browser.originalUrl))
+      if (redirect == null) {
+        append("主文档重定向目标　未观察到对应当前页的回调")
+      } else {
+        appendLine(if (redirect.toString() == page) {
+          "主文档重定向目标　与当前地址对应"
+        } else {
+          "主文档重定向目标　对应已加载文档，与当前地址不同"
+        })
+        append(yahooParameterSummary(expected, redirect) ?: "参数无效")
+      }
+    }
+    val unknown = "与当前列表绑定的站方状态　未知\n实际排序　未知 · va 对应条件　未知"
+    extract.isEnabled = false
+    message.text = "正在查看当前结果页的请求记录…"
+    try {
+      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
+        if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
+        extract.isEnabled = true
+        if (loadFailed) return@evaluateJavascript
+        if (browser.url != page) {
+          message.text = "页面已变化，请等列表加载后重新检查。"
+          return@evaluateJavascript
+        }
+        val result = decodeDiagnosticReply(raw)
+        val payload = result?.optJSONObject("payload")
+        val fingerprint = diagnosticFingerprint(payload?.optString("listFingerprint"))
+        val sortProbe = payload?.optJSONObject("inlineState")?.optJSONObject("sortProbe")
+        val sortLocation = diagnosticFingerprint(sortProbe?.optString("location"))
+        val sortFingerprint = diagnosticFingerprint(sortProbe?.optString("fingerprint"))
+        val sortSnapshot = if (sortProbe?.optString("state") == "observed" && sortLocation != null && sortFingerprint != null) {
+          JSONObject().put("location", sortLocation).put("fingerprint", sortFingerprint)
+        } else {
+          null
+        }
+        val detail = when (result?.optString("status")) {
+          "verification" -> "请在网页内完成站点验证后再检查。\n$unknown"
+          "sample-loading", "sample-page-changed" -> "请等列表加载后再检查。\n$unknown"
+          "yahoo-result-state" -> payload?.let {
+            yahooListFingerprint = fingerprint
+            yahooPreviousSortProbe = sortSnapshot
+            yahooResultStateSummary(it)
+          }
+          else -> null
+        }
+        message.text = priorMessage
+        val visibleResults = result?.optString("status") == "yahoo-result-state" && payload?.optBoolean("visibleResults") == true
+        val action: Pair<String, () -> Unit>? = when (probeMode) {
+          YahooProbe.ENDING_SOON, YahooProbe.KEYWORD -> baseline?.let {
+            "恢复完整参数基线" to { if (stillAtSample()) openYahooProbe(YahooProbe.RESTORED, it.baseline) }
+          }
+          YahooProbe.COMPLETE, YahooProbe.RESTORED -> {
+            if (!visibleResults || fingerprint == null) null else
+              offerYahooControl(expected, actual, fingerprint, sortSnapshot, ::stillAtSample)
+          }
+          else -> when {
+            !visibleResults -> null
+            matchesSavedSearch(page) -> fingerprint?.let { offerYahooControl(expected, actual, it, sortSnapshot, ::stillAtSample) }
+            else -> yahooCompleteParametersTarget(expected, actual)?.let { target ->
+              "核对完整参数入口" to { if (stillAtSample()) openYahooProbe(YahooProbe.COMPLETE, target) }
+            }
+          }
+        }
+        showDiagnostic("雅虎拍卖只读诊断", "$address\n\n" + (detail ?: unknown), compareYahooRoute = action)
+      }
+    } catch (_: RuntimeException) {
+      extract.isEnabled = true
+      message.text = priorMessage
+      showDiagnostic("雅虎拍卖只读诊断", "$address\n\n$unknown")
+    }
+  }
+
+  private fun offerYahooControl(
+    expected: Uri, actual: Uri, fingerprint: String, sort: JSONObject?, canNavigate: () -> Boolean,
+  ): Pair<String, () -> Unit>? {
+    val end = yahooControlTarget(expected, actual, mapOf("s1" to "end", "o1" to "a")) ?: return null
+    val keyword = yahooResultPath(actual)?.keyword ?: return null
+    val marker = "zzgh" + UUID.randomUUID().toString().replace("-", "").take(16)
+    val changedKeyword = yahooControlTarget(expected, actual, mapOf("va" to "$keyword $marker")) ?: return null
+    val controls = listOf(YahooProbe.ENDING_SOON to end, YahooProbe.KEYWORD to changedKeyword)
+    return "选择只读对照" to {
+      if (canNavigate()) {
+        AlertDialog.Builder(this).setTitle("选择只读对照")
+          .setItems(arrayOf("对照剩余时间", "对照关键词条件")) { _, index ->
+            if (canNavigate()) {
+              val (mode, target) = controls[index]
+              yahooComparison = YahooComparison(actual.toString(), target, fingerprint, sort)
+              openYahooProbe(mode, target)
+            }
+          }.show()
+      }
+    }
+  }
+
+  private fun openYahooProbe(mode: YahooProbe, target: String) {
+    yahooProbe = mode
+    if (mode == YahooProbe.COMPLETE) yahooComparison = null
+    extract.visibility = View.GONE
+    loadSearchPage(target)
+  }
+
+  private fun readXianyuTitleLengths(page: String) {
+    val sample = JSONObject().put("url", page).put("kind", "xianyu-title-lengths")
+    val generation = navigation
+    extract.isEnabled = false
+    message.text = "正在检查当前页标题长度…"
+    try {
+      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
+        if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
+        extract.isEnabled = true
+        if (loadFailed || browser.url != page) {
+          message.text = "页面已变化，请在当前任务的第一页重新检查。"
+          return@evaluateJavascript
+        }
+        val result = decodeDiagnosticReply(raw)
+        val status = result?.optString("status").orEmpty()
+        val payload = result?.optJSONObject("payload")
+        val longest = payload?.optInt("longestCodePoints", -1) ?: -1
+        val over255 = payload?.optInt("over255", -1) ?: -1
+        if (status == "xianyu-title-lengths" && longest >= 0 && over255 in 0..120) {
+          message.text = "当前页只读诊断已完成。"
+          showDiagnostic("闲鱼当前页标题长度", "最长标题 Unicode 码点数　$longest\n超过 255 的件数　$over255")
+        } else {
+          message.text = extractionFailures[status] ?: "无法读取当前页标题长度。"
+        }
+      }
+    } catch (_: RuntimeException) {
+      extract.isEnabled = true
+      message.text = "无法读取当前页标题长度。"
+    }
+  }
+
   private fun canSampleStructure(): Boolean =
-    !loadFailed && extract.isEnabled && browser.url?.let(::matchesSavedSearch) == true
+    !yahooProbeOnly && !loadFailed && extract.isEnabled && browser.url?.let(::matchesSavedSearch) == true
 
   private fun startStructurePicking() {
     val page = browser.url ?: return
@@ -588,8 +1377,7 @@ class PhoneSearchActivity : Activity() {
           message.text = "页面已变化，请在商品列表重新采样。"
           return@evaluateJavascript
         }
-        val result = decodeScriptText(raw)?.takeIf { it.length <= MAX_STRUCTURE_REPLY_CHARS }
-          ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val result = decodeDiagnosticReply(raw)
         val status = result?.optString("status")
         val report = result?.optJSONObject("payload")
         if (status == "structure" && report != null) {
@@ -611,18 +1399,21 @@ class PhoneSearchActivity : Activity() {
   }
 
   private fun showPageMismatch(url: String) {
-    message.text = if (site.searchPage(Uri.parse(url))) {
+    addressReport = searchCheckReport(site, startURL, url)
+    searchCheck.visibility = View.VISIBLE
+    message.text = if (url.length <= MAX_SEARCH_URL_CHARS && site.searchPage(Uri.parse(url))) {
       "当前搜索条件与任务不一致，请点「回到搜索」。"
     } else {
-      "请在网页内完成验证或登录，再点「回到搜索」。"
+      "网页地址未通过任务校验，请点「查看搜索校验」。"
     }
   }
 
   private fun matchesSavedSearch(url: String): Boolean {
     if (url.length > MAX_SEARCH_URL_CHARS) return false
     val current = Uri.parse(url)
-    if (!site.searchPage(current)) return false
     val expected = Uri.parse(startURL)
+    yahooAlternatePath(site, current)?.let { return yahooAlternateMismatch(expected, current, it) == null }
+    if (!site.searchPage(current)) return false
     return sameSearchPath(expected, current) && site.searchDefaults.keys.none { searchMismatch(site, expected, current, it) != null }
   }
 
@@ -637,11 +1428,16 @@ class PhoneSearchActivity : Activity() {
   }
 
   private fun capture() {
+    if (yahooProbeOnly) return
     latestExtraction = null
     val url = browser.url
     if (url == null || url == "about:blank") {
       message.text = "请等搜索页显示后再提取。"
       recordExtractionFailure("搜索页尚未加载")
+      return
+    }
+    if (site == PhoneSite.YAHOO && yahooSigningIn) {
+      showReadFailure("请完成 Yahoo 登录并返回原任务后再提取")
       return
     }
     if (!matchesSavedSearch(url)) {
@@ -652,12 +1448,14 @@ class PhoneSearchActivity : Activity() {
     extract.isEnabled = false
     message.text = "正在读取商品…"
     val generation = navigation
+    val sample = if (site == PhoneSite.YAHOO) JSONObject().put("kind", "yahoo-capture")
+      .put("url", url).put("expected", yahooExpectedConditions(startURL)).toString() else "null"
     try {
-      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,null,\"${site.name}\")") { raw ->
+      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
         extract.isEnabled = true
         val current = browser.url.orEmpty()
-        if (!matchesSavedSearch(current)) {
+        if ((site == PhoneSite.YAHOO && current != url) || !matchesSavedSearch(current)) {
           showPageMismatch(current)
           recordExtractionFailure("读取后的网页地址校验失败")
           return@evaluateJavascript
@@ -671,6 +1469,7 @@ class PhoneSearchActivity : Activity() {
   }
 
   private fun finishCapture(raw: String?) {
+    if (yahooProbeOnly) return
     val text = decodeScriptText(raw)
     if (text == null) {
       showReadFailure("脚本未返回可读结果")
@@ -685,6 +1484,10 @@ class PhoneSearchActivity : Activity() {
     val status = reply?.optString("status").orEmpty()
     if (status != "ready" || report == null) {
       showReadFailure(extractionFailures[status] ?: "脚本回包格式无效", report)
+      return
+    }
+    if (site == PhoneSite.YAHOO && report.opt("yahooApplied") != true) {
+      showReadFailure("雅虎站方结果校验缺失", report)
       return
     }
     val data = reply?.opt("payload") as? String
