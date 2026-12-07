@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator, AppState, FlatList, Image, Linking, NativeModules, Platform, Pressable, StyleSheet,
-  Switch, Text, TextInput, View,
+  Switch, Text, TextInput, View, type TextInputProps,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { setBackgroundColorAsync } from 'expo-system-ui';
+import {
+  cornflowerColors, cornflowerCorner as corner, cornflowerDisabled, cornflowerSpace as space, cornflowerState,
+  cornflowerType as typography, type CornflowerColors,
+} from './design/menma/native';
+import { CornflowerProvider, useCornflower } from './design/menma/react-native';
 import {
   ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch,
   type ActiveState, type Product, type SearchTask, type Session, type Site, type SiteStatus, type SiteTasks,
@@ -18,18 +24,23 @@ type PhoneSearchResult = { pageUrl: string; items: string; diagnosticReport?: st
 const phoneSearch: { search(url: string): Promise<PhoneSearchResult | null> } | undefined =
   Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
 const taskRoute = phoneSearch ? 'tasks?' + Object.keys(sites).map(site => 'phoneSearch=' + site).join('&') : 'tasks';
-
-const ink = '#222D25';
-const muted = '#58665C';
-const green = '#1A5B47';
-const warn = '#92432E';
+const disabledContainerAlpha = Math.round(cornflowerDisabled.containerOpacity * 255).toString(16).padStart(2, '0');
 
 export default function App() {
+  return <CornflowerProvider><AppContent /></CornflowerProvider>;
+}
+
+function AppContent() {
+  const { colors, mode } = useCornflower();
+  const styles = useStyles();
   const [session, setSession] = useState<Session | null | undefined>();
   const [loginError, setLoginError] = useState('');
   useEffect(() => {
     readSession().then(setSession).catch(() => setSession(null));
   }, []);
+  useEffect(() => {
+    if (Platform.OS === 'android') void setBackgroundColorAsync(colors.surface).catch(() => {});
+  }, [colors.surface]);
 
   async function changeSession(next: Session | null, message = '') {
     if (next) await saveSession(next);
@@ -42,9 +53,9 @@ export default function App() {
   }
 
   return <SafeAreaProvider>
-    <StatusBar style="dark" />
+    <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
     <SafeAreaView style={styles.root}>
-      {session === undefined ? <ActivityIndicator color={green} style={styles.loading} /> :
+      {session === undefined ? <ActivityIndicator color={colors.primary} style={styles.loading} /> :
         session ? <Dashboard session={session} onExit={message => void changeSession(null, message)} /> :
           <SignIn onLogin={changeSession} initialError={loginError} />}
     </SafeAreaView>
@@ -52,6 +63,7 @@ export default function App() {
 }
 
 function SignIn({ onLogin, initialError }: { onLogin: (session: Session) => Promise<void>; initialError: string }) {
+  const styles = useStyles();
   const [server, setServer] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -76,23 +88,36 @@ function SignIn({ onLogin, initialError }: { onLogin: (session: Session) => Prom
     ListHeaderComponent={<View style={styles.login}>
       <View style={styles.brand}><Image source={watcher} style={styles.menma} /><Text style={styles.title}>谷子猎手</Text></View>
       <Text style={styles.label}>服务地址</Text>
-      <TextInput style={styles.input} value={server} onChangeText={setServer} autoCapitalize="none"
-        autoCorrect={false} keyboardType="url" placeholder="https://" placeholderTextColor={muted} accessibilityLabel="服务地址" />
+      <FormInput value={server} onChangeText={setServer} autoCapitalize="none"
+        autoCorrect={false} keyboardType="url" placeholder="https://" accessibilityLabel="服务地址" />
       <Text style={styles.label}>邮箱</Text>
-      <TextInput style={styles.input} value={email} onChangeText={setEmail} autoCapitalize="none"
+      <FormInput value={email} onChangeText={setEmail} autoCapitalize="none"
         autoCorrect={false} autoComplete="email" keyboardType="email-address" accessibilityLabel="邮箱" />
       <Text style={styles.label}>密码</Text>
-      <TextInput style={styles.input} value={password} onChangeText={setPassword} secureTextEntry
+      <FormInput value={password} onChangeText={setPassword} secureTextEntry
         autoComplete="current-password" accessibilityLabel="密码" />
       <Text style={styles.label}>连接码</Text>
-      <TextInput style={styles.input} value={code} onChangeText={setCode} secureTextEntry autoCapitalize="none"
+      <FormInput value={code} onChangeText={setCode} secureTextEntry autoCapitalize="none"
         autoCorrect={false} autoComplete="off" onSubmitEditing={() => void submit()} accessibilityLabel="连接码" />
       <Action label={busy ? '登录中…' : '登录'} primary disabled={busy || !server || !email || !password || !code} onPress={() => void submit()} />
       {error ? <Text selectable accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     </View>} renderItem={() => null} />;
 }
 
+function FormInput({ onFocus, onBlur, style, ...props }: TextInputProps) {
+  const { colors, mode } = useCornflower();
+  const styles = useStyles();
+  const [focused, setFocused] = useState(false);
+  return <TextInput {...props} style={[styles.input, focused && styles.inputFocused, style]}
+    placeholderTextColor={colors.onSurfaceVariant} selectionColor={colors.primaryContainer}
+    cursorColor={colors.primary} keyboardAppearance={mode}
+    onFocus={event => { setFocused(true); onFocus?.(event); }}
+    onBlur={event => { setFocused(false); onBlur?.(event); }} />;
+}
+
 function Dashboard({ session, onExit }: { session: Session; onExit: (message?: string) => void }) {
+  const { colors } = useCornflower();
+  const styles = useStyles();
   const updater = useMemo(() => createSessionUpdater(session), [session]);
   const update = useSyncExternalStore(updater.subscribe, updater.read, updater.read);
   const [state, setState] = useState<ActiveState | null>(null);
@@ -257,9 +282,10 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         <View style={styles.brand}><Image source={watcher} style={styles.menma} /><Text style={styles.title}>谷子猎手</Text></View>
         <View style={styles.headerActions}>
           <Action label={panel === 'updates' ? '收起更新' : updateAvailable ? '发现新版' : '应用更新'}
-            accessibilityLabel="应用更新" onPress={() => setPanel(value => value === 'updates' ? null : 'updates')} />
+            accessibilityLabel="应用更新" selected={panel === 'updates'}
+            onPress={() => setPanel(value => value === 'updates' ? null : 'updates')} />
           <Action label={panel === 'connection' ? '收起设置' : '连接设置'}
-            onPress={() => setPanel(value => value === 'connection' ? null : 'connection')} />
+            selected={panel === 'connection'} onPress={() => setPanel(value => value === 'connection' ? null : 'connection')} />
         </View>
       </View>
       {panel === 'updates' ? <UpdatePanel updater={updater} /> : null}
@@ -270,13 +296,13 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       {state && receipt ? <View style={styles.receipt}>
         <Action label={receiptOpen ? '收起同步回执' : '查看同步回执'} onPress={() => setReceiptOpen(value => !value)} />
         {receiptOpen ? <>
-          <Text style={styles.label}>{sites[receipt.site]}同步成功</Text>
+          <Text style={styles.success}>{sites[receipt.site]}同步成功</Text>
           <Text selectable style={styles.subtle}>
             {new Date(receipt.receivedAt).toLocaleString('zh-CN')}{"\n"}
             {`本页提取 ${receipt.extracted} 件\n服务端接受 ${receipt.found === null ? '未知' : `${receipt.found} 件`}`}
             {receipt.requestId ? `\n请求 ID ${receipt.requestId}` : ''}
           </Text>
-          {receiptSaveFailed ? <Text style={styles.error}>这次回执暂时只能在当前会话查看。</Text> : null}
+          {receiptSaveFailed ? <Text style={styles.warning}>这次回执暂时只能在当前会话查看。</Text> : null}
         </> : null}
       </View> : null}
       {state ? <>
@@ -286,7 +312,8 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
             <Text style={styles.subtle}>{state.active ? '定时采集的新品会攒在这里，随时可以手动搜索。' : '定时采集，新发现的商品通过邮件通知。'}</Text>
           </View>
           <Switch value={state.active} onValueChange={active => void act('mode', { active })} disabled={working}
-            accessibilityLabel="主动模式" trackColor={{ false: '#A4B0A6', true: green }} />
+            accessibilityLabel="主动模式" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
+            thumbColor={state.active ? colors.onPrimary : colors.outline} />
         </View>
         {state.active ? <Action primary label={running ? '正在搜索…' : '搜索最新商品'} disabled={working || running}
           onPress={() => void act('scan', {})} /> : null}
@@ -296,7 +323,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
             onPhoneSearch={state.active && phoneSearch ? task => void searchOnPhone(row.site, task) : undefined} working={working} />)}
         </View> : null}
         {tasksError ? <Text accessibilityRole="alert" style={styles.error}>{tasksError}</Text> : null}
-      </> : error ? <Action label="重新连接" onPress={() => void Promise.all([refresh(), refreshTasks()])} /> : <ActivityIndicator color={green} />}
+      </> : error ? <Action label="重新连接" onPress={() => void Promise.all([refresh(), refreshTasks()])} /> : <ActivityIndicator color={colors.primary} />}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {notice ? <Text style={styles.subtle}>{notice}</Text> : null}
       {phoneSearchReport ? <Text selectable style={styles.subtle}>{phoneSearchReport}</Text> : null}
@@ -317,6 +344,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
   onRetry: (site: Site) => void; onError: (cause: unknown) => void;
   onPhoneSearch?: (task: SearchTask) => void; working: boolean;
 }) {
+  const styles = useStyles();
   const [expanded, setExpanded] = useState(false);
   const count = group?.tasks.length ?? 0;
   const name = sites[site];
@@ -326,7 +354,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
       <Pressable accessibilityRole="button"
         accessibilityLabel={`${name}${successRate ? `，${successRate}` : ''}，${count} 个定时任务${group?.adultModeSupported ? '，支持成人模式' : ''}`}
         aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
-        style={({ pressed }) => [styles.siteToggle, pressed && styles.dim]}>
+        style={({ pressed }) => [styles.siteToggle, pressed && styles.selected]}>
         <Text style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
         <View style={styles.grow}>
           <Text style={styles.siteName}>{name}
@@ -335,7 +363,9 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
           {group?.adultModeSupported ? <Text style={styles.adultMode}>支持成人模式</Text> : null}
           {status?.error ? <Text style={styles.siteError}>{status.error}</Text> : null}
         </View>
-        <Text style={styles.siteCount}>{status ? siteProgress(status) : `${count} 个任务`}</Text>
+        <Text style={[styles.siteCount, status?.failed ? styles.warning : status?.succeeded && !status.running ? styles.success : undefined]}>
+          {status ? siteProgress(status) : `${count} 个任务`}
+        </Text>
       </Pressable>
       {status && !status.running && status.failed > 0 && canRetry ?
         <Action label="重试" accessibilityLabel={`重试${name}`} onPress={() => onRetry(site)} /> : null}
@@ -359,7 +389,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
               accessibilityLabel={`用手机搜索 ${keyword}`} onPress={() => onPhoneSearch(task)} /> : null}
             <Pressable accessibilityRole="link" accessibilityLabel={`在${name}搜索 ${keyword}`}
               onPress={() => void Linking.openURL(url).catch(() => onError(new Error('无法打开站点搜索页。')))}
-              style={({ pressed }) => [styles.action, pressed && styles.dim]}>
+              style={({ pressed }) => [styles.action, pressed && styles.selected]}>
               <Text style={styles.actionText}>去原站搜索 ↗</Text>
             </Pressable>
           </View> : null}
@@ -381,74 +411,113 @@ function siteProgress({ running, succeeded, failed, total }: SiteStatus) {
 }
 
 function ProductRow({ item, onError }: { item: Product; onError: (cause: unknown) => void }) {
+  const styles = useStyles();
   const [badImage, setBadImage] = useState(false);
   const canOpen = /^https?:\/\/[^\s]+$/i.test(item.url);
-  return <Pressable style={styles.product} disabled={!canOpen} accessibilityRole="link"
+  return <Pressable style={({ pressed }) => [styles.product, pressed && styles.productPressed]} disabled={!canOpen} accessibilityRole="link"
     onPress={() => void Linking.openURL(item.url).catch(() => onError(new Error('无法打开商品链接。')))}>
     {item.image && !badImage && /^https?:\/\//i.test(item.image) ?
       <Image source={{ uri: item.image }} style={styles.thumbnail} resizeMode="cover" onError={() => setBadImage(true)} /> :
       <View style={[styles.thumbnail, styles.noImage]}><Text style={styles.siteCount}>暂无图</Text></View>}
     <View style={styles.grow}>
-      <Text style={styles.siteCount}>{sites[item.site]}{item.sold ? ' · 已售出' : ''}</Text>
+      <Text style={styles.siteCount}>{sites[item.site]}{item.sold ? <Text style={styles.warning}> · 已售出</Text> : null}</Text>
       <Text style={styles.productName} numberOfLines={2}>{item.name}</Text>
       {item.price ? <Text style={styles.price}>{item.price}</Text> : null}
     </View>
   </Pressable>;
 }
 
-function Action({ label, onPress, disabled, primary, accessibilityLabel }: {
-  label: string; onPress: () => void; disabled?: boolean; primary?: boolean; accessibilityLabel?: string;
+function Action({ label, onPress, disabled, primary, selected, accessibilityLabel }: {
+  label: string; onPress: () => void; disabled?: boolean; primary?: boolean; selected?: boolean; accessibilityLabel?: string;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.action, primary && styles.primary, (pressed || disabled) && styles.dim]}>
-    <Text style={primary ? styles.primaryText : styles.actionText}>{label}</Text>
+  const { colors } = useCornflower();
+  const styles = useStyles();
+  const foreground = primary ? colors.onBrand : selected ? colors.onPrimaryContainer : colors.primary;
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled, selected }}
+    disabled={disabled} onPress={onPress} style={[styles.action, selected && styles.selected, primary && styles.primary, disabled && styles.disabled]}>
+    {({ pressed }) => <>
+      {pressed ? <View pointerEvents="none" style={[styles.pressLayer, { backgroundColor: foreground }]} /> : null}
+      <Text style={[styles.actionText, { color: foreground }, disabled && styles.disabledText]}>{label}</Text>
+    </>}
   </Pressable>;
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#F5F2EA' },
-  loading: { flex: 1 },
-  page: { width: '100%', maxWidth: 620, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 10, paddingBottom: 34 },
-  login: { gap: 10, paddingTop: 44 },
-  masthead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12 },
-  headerActions: { flexDirection: 'row', marginLeft: 'auto' },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  menma: { width: 48, height: 48, resizeMode: 'contain' },
-  settings: { gap: 8, paddingVertical: 8 },
-  receipt: { alignItems: 'flex-start', paddingBottom: 8 },
-  title: { color: ink, fontSize: 30, fontWeight: '800', letterSpacing: -0.7 },
-  heading: { fontSize: 20, color: ink, fontWeight: '800' },
-  label: { color: ink, fontSize: 14, fontWeight: '700', marginTop: 8 },
-  input: { borderWidth: 1, borderColor: '#BDC9BC', borderRadius: 12, minHeight: 50, paddingHorizontal: 14, color: ink, backgroundColor: '#FFFEF8' },
-  mode: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#E4EBDF', borderRadius: 16, padding: 15, marginVertical: 10 },
-  modeTitle: { fontSize: 16, fontWeight: '800', color: ink, marginBottom: 4 },
-  subtle: { color: muted, fontSize: 13, lineHeight: 19 },
-  grow: { flex: 1, minWidth: 0 },
-  action: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 10, paddingHorizontal: 10 },
-  actionText: { color: green, fontSize: 14, fontWeight: '700' },
-  primary: { backgroundColor: green, minHeight: 49, marginTop: 4 },
-  primaryText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-  dim: { opacity: 0.56 },
-  siteList: { borderRadius: 14, borderColor: '#D6DDD1', borderWidth: 1, backgroundColor: '#FCFAF4', marginTop: 12, overflow: 'hidden' },
-  siteGroup: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#DBE0D7' },
-  siteRow: { flexDirection: 'row', alignItems: 'center', paddingRight: 4 },
-  siteToggle: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, paddingVertical: 9 },
-  siteName: { fontWeight: '700', color: ink, fontSize: 13 },
-  siteCount: { color: muted, fontSize: 12 },
-  successRate: { color: muted, fontSize: 12, fontWeight: '400' },
-  siteError: { color: warn, fontSize: 11, marginTop: 3 },
-  adultMode: { color: warn, fontSize: 12, marginTop: 3 },
-  taskList: { backgroundColor: '#F0F3E9', paddingHorizontal: 12 },
-  taskRow: { flexDirection: 'row', alignItems: 'center', minHeight: 49, gap: 6, paddingVertical: 4, borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#DBE0D7' },
-  taskActions: { alignItems: 'flex-end' },
-  keyword: { color: ink, fontSize: 14, fontWeight: '600' },
-  taskPlaceholder: { color: muted, fontSize: 13, paddingVertical: 12 },
-  section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 58, marginTop: 8 },
-  product: { flexDirection: 'row', gap: 13, alignItems: 'center', backgroundColor: '#FFFEF8', borderRadius: 14, borderWidth: 1, borderColor: '#E2E2D7', padding: 9, marginBottom: 9 },
-  thumbnail: { width: 76, height: 76, borderRadius: 9, backgroundColor: '#E8ECE2' },
-  noImage: { alignItems: 'center', justifyContent: 'center' },
-  productName: { color: ink, fontSize: 15, lineHeight: 20, fontWeight: '600', marginTop: 3 },
-  price: { color: green, fontWeight: '800', marginTop: 3 },
-  error: { color: warn, fontSize: 13, marginTop: 8 },
-  empty: { alignItems: 'center', gap: 5, paddingVertical: 26 },
-});
+function createStyles(colors: CornflowerColors) {
+  return StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.surface },
+    loading: { flex: 1 },
+    page: { width: '100%', maxWidth: 620, alignSelf: 'center', paddingHorizontal: space[20], paddingTop: space[12], paddingBottom: space[32] },
+    login: { gap: space[8], paddingTop: space[40] },
+    masthead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingVertical: space[12] },
+    headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space[4], marginLeft: 'auto' },
+    brand: { flexDirection: 'row', alignItems: 'center', gap: space[8] },
+    menma: { width: space[48], height: space[48], resizeMode: 'contain' },
+    settings: { gap: space[8], padding: space[12], borderRadius: corner.medium, backgroundColor: colors.surfaceContainerLow },
+    receipt: { alignItems: 'flex-start', paddingBottom: space[8] },
+    title: { ...typography.headlineMedium, color: colors.onSurface },
+    heading: { ...typography.titleLarge, color: colors.onSurface },
+    label: { ...typography.labelLarge, color: colors.onSurface, marginTop: space[8] },
+    input: {
+      ...typography.bodyLarge, borderWidth: 1, borderColor: colors.outline, borderRadius: corner.medium,
+      minHeight: space[48], paddingHorizontal: space[16], color: colors.onSurface, backgroundColor: colors.surfaceContainerLowest,
+    },
+    inputFocused: { borderColor: colors.primary, borderWidth: 2, paddingHorizontal: space[16] - 1 },
+    mode: {
+      flexDirection: 'row', alignItems: 'center', gap: space[12], backgroundColor: colors.surfaceContainer,
+      borderRadius: corner.large, padding: space[16], marginVertical: space[12],
+    },
+    modeTitle: { ...typography.titleMedium, color: colors.onSurface, marginBottom: space[4] },
+    subtle: { ...typography.bodyMedium, color: colors.onSurfaceVariant },
+    grow: { flex: 1, minWidth: 0 },
+    action: {
+      minHeight: space[48], justifyContent: 'center', alignItems: 'center', overflow: 'hidden',
+      borderRadius: corner.full, paddingHorizontal: space[12],
+    },
+    actionText: { ...typography.labelLarge, color: colors.primary },
+    primary: { backgroundColor: colors.brand, borderWidth: 1, borderColor: colors.brandOutline, marginTop: space[4] },
+    selected: { backgroundColor: colors.primaryContainer },
+    pressLayer: { ...StyleSheet.absoluteFill, opacity: cornflowerState.pressedStateLayerOpacity },
+    disabled: { backgroundColor: `${colors.onSurface}${disabledContainerAlpha}`, borderColor: 'transparent' },
+    disabledText: { color: colors.onSurface, opacity: cornflowerDisabled.contentOpacity },
+    siteList: {
+      borderRadius: corner.medium, borderColor: colors.outlineVariant, borderWidth: 1,
+      backgroundColor: colors.surfaceContainerLow, marginTop: space[12], overflow: 'hidden',
+    },
+    siteGroup: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant },
+    siteRow: { flexDirection: 'row', alignItems: 'center', paddingRight: space[4] },
+    siteToggle: { flex: 1, minHeight: space[48], flexDirection: 'row', alignItems: 'center', gap: space[8], paddingHorizontal: space[12], paddingVertical: space[8] },
+    siteName: { ...typography.titleSmall, color: colors.onSurface },
+    siteCount: { ...typography.bodySmall, color: colors.onSurfaceVariant },
+    successRate: { ...typography.bodySmall, color: colors.onSurfaceVariant },
+    success: { ...typography.labelMedium, color: colors.success },
+    warning: { ...typography.bodySmall, color: colors.warning },
+    siteError: { ...typography.bodySmall, color: colors.error, marginTop: space[4] },
+    adultMode: { ...typography.bodySmall, color: colors.warning, marginTop: space[4] },
+    taskList: { backgroundColor: colors.surfaceContainer, paddingHorizontal: space[12] },
+    taskRow: {
+      flexDirection: 'row', alignItems: 'center', minHeight: space[48], gap: space[8], paddingVertical: space[4],
+      borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant,
+    },
+    taskActions: { alignItems: 'flex-end' },
+    keyword: { ...typography.labelLarge, color: colors.onSurface },
+    taskPlaceholder: { ...typography.bodyMedium, color: colors.onSurfaceVariant, paddingVertical: space[12] },
+    section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: space[48], marginTop: space[8] },
+    product: {
+      flexDirection: 'row', gap: space[12], alignItems: 'center', backgroundColor: colors.surfaceContainerLow,
+      borderRadius: corner.medium, borderWidth: 1, borderColor: colors.outlineVariant, padding: space[8], marginBottom: space[8],
+    },
+    productPressed: { backgroundColor: colors.surfaceContainerHigh },
+    thumbnail: { width: 76, height: 76, borderRadius: corner.small, backgroundColor: colors.surfaceContainerHighest },
+    noImage: { alignItems: 'center', justifyContent: 'center' },
+    productName: { ...typography.titleSmall, color: colors.onSurface, marginTop: space[4] },
+    price: { ...typography.titleMedium, color: colors.primary, marginTop: space[4] },
+    error: { ...typography.bodyMedium, color: colors.error, marginTop: space[8] },
+    empty: { alignItems: 'center', gap: space[4], paddingVertical: space[24] },
+  });
+}
+
+const appStyles = { light: createStyles(cornflowerColors.light), dark: createStyles(cornflowerColors.dark) };
+
+function useStyles() {
+  return appStyles[useCornflower().mode];
+}

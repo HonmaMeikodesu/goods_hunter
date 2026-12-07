@@ -4,14 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>谷子猎手登录</title>
+  <style>/* theme */</style>
 </head>
 <body>
-  <form id="login" method="post" action="/login">
-    <label>邮箱 <input name="email" type="email" autocomplete="username" required></label>
-    <label>密码 <input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit">登录</button>
-  </form>
-  <p id="result" role="status"></p>
+  <main class="form-card">
+    <h1>登录谷子猎手</h1>
+    <form id="login" method="post" action="/login">
+      <label for="email">邮箱</label>
+      <input id="email" name="email" type="email" autocomplete="username" required>
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button class="cf-brand-button" type="submit">登录</button>
+    </form>
+    <p id="result" class="status" role="status"></p>
+  </main>
   <script>
     const form = document.querySelector('#login');
     const result = document.querySelector('#result');
@@ -23,8 +29,11 @@
           body: new URLSearchParams(new FormData(form))
         });
         const reply = await response.json();
-        result.textContent = reply.code === '200' ? '登录成功' : '登录失败 ' + reply.code;
+        const success = reply.code === '200';
+        result.dataset.state = success ? 'success' : 'error';
+        result.textContent = success ? '登录成功' : '登录失败 ' + reply.code;
       } catch {
+        result.dataset.state = 'error';
         result.textContent = '登录失败，请重试。';
       }
     });

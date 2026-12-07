@@ -29,6 +29,8 @@ var versionID = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 //go:embed download.html
 var downloadHTML string
 
+var themedDownloadHTML = themedForm(downloadHTML)
+
 type apkRelease struct {
 	Version          string `json:"version"`
 	VersionCode      int32  `json:"versionCode"`
@@ -220,7 +222,7 @@ func (s *server) downloadPage(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-	_, _ = w.Write([]byte(downloadHTML))
+	_, _ = w.Write([]byte(themedDownloadHTML))
 }
 
 func (s *server) downloadFromBrowser(w http.ResponseWriter, r *http.Request) {

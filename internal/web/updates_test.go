@@ -108,7 +108,16 @@ func TestMobileUpdateDistribution(t *testing.T) {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		return req
 	}
-	serve(post("wrong"), 403)
+	page := serve(httptest.NewRequest("GET", origin+updatePath+"download", nil), 200)
+	if !strings.Contains(page.Body.String(), "--md-sys-color-surface:") ||
+		!strings.Contains(page.Header().Get("Content-Security-Policy"), "form-action 'self'") {
+		t.Fatal("download page omitted the embedded theme or form policy")
+	}
+	rejected := serve(post("wrong"), 403)
+	if rejected.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+		rejected.Body.String() != "连接码无效，请返回重试。\n" {
+		t.Fatal("invalid code response changed")
+	}
 	grant := serve(post(code), 303).Header().Get("Location")
 	fileResponse := serve(httptest.NewRequest("GET", grant, nil), 200)
 	if fileResponse.Body.String() != string(file) || fileResponse.Header().Get("Cache-Control") != "no-store" {

@@ -962,7 +962,13 @@ class PhoneSearchActivity : Activity() {
     }
     actions.addView(extract)
     root.addView(actions)
-    message = TextView(this).apply { text = "正在打开${site.displayName}搜索页…" }
+    message = TextView(this).apply {
+      setTextAppearance(android.R.style.TextAppearance_Material_Body1)
+      setTextColor(getColor(R.color.goods_hunter_on_surface_variant))
+      val padding = resources.getDimensionPixelSize(R.dimen.goods_hunter_space_12)
+      setPaddingRelative(padding, 0, padding, padding)
+      text = "正在打开${site.displayName}搜索页…"
+    }
     root.addView(message)
     searchCheck = Button(this).apply {
       text = "查看搜索校验"

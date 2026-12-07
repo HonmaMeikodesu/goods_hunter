@@ -23,6 +23,8 @@ import (
 //go:embed login.html
 var loginHTML string
 
+var themedLoginHTML = themedForm(loginHTML)
+
 type server struct {
 	accounts  *accounts.Service
 	hunters   *hunter.Service
@@ -102,7 +104,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, data any, err e
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, loginHTML)
+	_, _ = io.WriteString(w, themedLoginHTML)
 }
 
 type credentials struct {

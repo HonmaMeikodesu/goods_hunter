@@ -1,45 +1,66 @@
 import { useSyncExternalStore } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { createSessionUpdater } from './software-update';
+import { cornflowerCorner as corner, cornflowerSpace as space, cornflowerType as typography } from './design/menma/native';
+import { useCornflower } from './design/menma/react-native';
 
 const menma = require('./assets/menma/settings.png');
 
 export function UpdatePanel({ updater: softwareUpdater }: { updater: ReturnType<typeof createSessionUpdater> }) {
+  const { colors } = useCornflower();
   const state = useSyncExternalStore(softwareUpdater.subscribe, softwareUpdater.read, softwareUpdater.read);
   const blocked = ['checking', 'downloading', 'apk-downloading'].includes(state.status);
-  const action = (title: string, run: () => Promise<void>, disabled = false) => (
+  const failed = state.status === 'error' || state.status === 'apk-error';
+  const ready = state.status === 'ready' || state.status === 'apk-ready' || state.status === 'current';
+  const messageColor = failed ? colors.onErrorContainer : ready ? colors.onSuccessContainer : colors.onSurface;
+  const messageBackground = failed ? colors.errorContainer : ready ? colors.successContainer : colors.surfaceContainerHigh;
+  const action = (title: string, run: () => Promise<void>, disabled = false, secondary = false) => (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
-      onPress={() => void run()} style={[styles.button, disabled && styles.disabled]}>
-      <Text style={styles.buttonText}>{title}</Text>
+      onPress={() => void run()} style={({ pressed }) => [styles.button, {
+        backgroundColor: disabled ? colors.surfaceContainerHighest : pressed || secondary ? colors.primaryContainer : colors.primary,
+      }]}>
+      {({ pressed }) => <Text style={[typography.labelLarge, {
+        color: disabled ? colors.onSurfaceVariant : pressed || secondary ? colors.onPrimaryContainer : colors.onPrimary,
+      }]}>{title}</Text>}
     </Pressable>
   );
 
-  return <View style={styles.card}>
+  const progress = state.apkProgress;
+  const received = progress ? Math.max(0, Math.min(progress.received, progress.total)) : 0;
+  const percent = progress?.total ? received / progress.total * 100 : 0;
+  return <View style={[styles.card, { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLow }]}>
     <View style={styles.heading}>
       <Image source={menma} style={styles.avatar} />
-      <View><Text style={styles.title}>应用更新</Text><Text style={styles.meta}>{state.version} · {state.revision}</Text></View>
+      <View>
+        <Text style={[typography.titleMedium, { color: colors.onSurface }]}>应用更新</Text>
+        <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant }]}>{state.version} · {state.revision}</Text>
+      </View>
     </View>
-    <Text accessibilityLiveRegion="polite" style={styles.body}>{state.message}</Text>
-    {state.notes ? <Text style={styles.body}>{state.notes}</Text> : null}
-    {state.apkProgress ? <Text style={styles.meta}>
-      {(state.apkProgress.received / 1e6).toFixed(1)} / {(state.apkProgress.total / 1e6).toFixed(1)} MB
-    </Text> : null}
+    <Text accessibilityLiveRegion="polite" style={[styles.message, { color: messageColor, backgroundColor: messageBackground }]}>{state.message}</Text>
+    {state.notes ? <Text style={[typography.bodyMedium, { color: colors.onSurface }]}>{state.notes}</Text> : null}
+    {progress ? <>
+      <View accessibilityRole="progressbar" accessibilityLabel="安装包下载进度"
+        accessibilityValue={{ min: 0, max: progress.total, now: received }}
+        style={[styles.track, { backgroundColor: colors.surfaceContainerHighest }]}>
+        <View style={{ height: '100%', width: `${percent}%`, backgroundColor: colors.primary }} />
+      </View>
+      <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant }]}>
+        {(progress.received / 1e6).toFixed(1)} / {(progress.total / 1e6).toFixed(1)} MB
+      </Text>
+    </> : null}
     {state.status === 'ready' ? action('重启应用，使用新版', softwareUpdater.restart) : null}
     {['apk', 'apk-error'].includes(state.status) && state.apk?.downloadUrl ? action('在 App 内下载', softwareUpdater.downloadApk) : null}
-    {state.status === 'apk-downloading' ? action('取消下载', softwareUpdater.cancelApk) : null}
+    {state.status === 'apk-downloading' ? action('取消下载', softwareUpdater.cancelApk, false, true) : null}
     {state.status === 'apk-ready' ? action('安装新版本', softwareUpdater.installApk) : null}
-    {state.status !== 'ready' && state.status !== 'disabled' ? action('检查更新', () => softwareUpdater.check(true), blocked) : null}
+    {state.status !== 'ready' && state.status !== 'disabled' ? action('检查更新', () => softwareUpdater.check(true), blocked, true) : null}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 14, gap: 9, borderWidth: 1, borderColor: '#D6DDD1', borderRadius: 14, backgroundColor: '#FCFAF4' },
-  heading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  card: { padding: space[16], gap: space[8], borderWidth: 1, borderRadius: corner.medium },
+  heading: { flexDirection: 'row', alignItems: 'center', gap: space[12] },
   avatar: { width: 42, height: 42, resizeMode: 'contain' },
-  title: { color: '#222D25', fontSize: 17, fontWeight: '800' },
-  meta: { color: '#58665C', fontSize: 12, marginTop: 3 },
-  body: { color: '#222D25', fontSize: 14, lineHeight: 20 },
-  button: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 10, backgroundColor: '#1A5B47' },
-  buttonText: { color: '#FFF', fontSize: 14, fontWeight: '700' },
-  disabled: { opacity: 0.56 },
+  message: { ...typography.bodyMedium, borderRadius: corner.small, padding: space[8] },
+  button: { minHeight: space[48], justifyContent: 'center', alignItems: 'center', borderRadius: corner.full, paddingHorizontal: space[12] },
+  track: { height: space[4], borderRadius: corner.full, overflow: 'hidden' },
 });

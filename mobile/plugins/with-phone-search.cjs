@@ -8,9 +8,12 @@ module.exports = config => {
   config = withAndroidManifest(config, mod => {
     const app = mod.modResults.manifest.application[0];
     app.activity ??= [];
-    if (!app.activity.some(activity => activity.$['android:name'] === '.PhoneSearchActivity')) {
-      app.activity.push({ $: { 'android:name': '.PhoneSearchActivity', 'android:exported': 'false' } });
-    }
+    const theme = '@style/GoodsHunterPhoneSearchTheme';
+    const current = app.activity.find(activity => activity.$['android:name'] === '.PhoneSearchActivity');
+    if (current) current.$['android:theme'] = theme;
+    else app.activity.push({ $: {
+      'android:name': '.PhoneSearchActivity', 'android:exported': 'false', 'android:theme': theme,
+    } });
     return mod;
   });
   config = withMainApplication(config, mod => {

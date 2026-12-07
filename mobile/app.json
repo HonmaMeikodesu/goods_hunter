@@ -6,8 +6,7 @@
     "icon": "./assets/menma-logo.png",
     "platforms": ["android", "web"],
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
-    "backgroundColor": "#F5F2EA",
+    "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.honmameiko.goodshunter",
       "versionCode": 30,
@@ -17,6 +16,6 @@
         "android.permission.READ_MEDIA_VIDEO"
       ]
     },
-    "plugins": ["expo-secure-store", "expo-updates", "./with-local-http.cjs", "./plugins/with-apk-installer.cjs", "./plugins/with-phone-search.cjs"]
+    "plugins": ["expo-secure-store", "expo-updates", "./with-local-http.cjs", "./plugins/with-cornflower.cjs", "./plugins/with-apk-installer.cjs", "./plugins/with-phone-search.cjs"]
   }
 }
