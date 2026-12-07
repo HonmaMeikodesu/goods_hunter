@@ -208,7 +208,35 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		t.Fatal("mobile login did not return a session token")
 	}
 	token := session.Data.Token
+	defer auth.LogoutMobile(t.Context(), connectionCode, token)
+	keyDigest := sha256.Sum256([]byte(connectionCode + "\x00" + token))
+	sessionKey := "goods-hunter:mobile-session:" + hex.EncodeToString(keyDigest[:])
+	assertPersistent := func() {
+		t.Helper()
+		if ttl, err := cache.TTL(t.Context(), sessionKey).Result(); err != nil || ttl != -1 {
+			t.Fatalf("App session TTL = %v, want persistent: %v", ttl, err)
+		}
+	}
+	assertPersistent()
+	// An already-issued App session carries a TTL on the same Redis key.
+	if changed, err := cache.Expire(t.Context(), sessionKey, time.Hour).Result(); err != nil || !changed {
+		t.Fatalf("could not set the legacy App session TTL: %v", err)
+	}
 	call("POST", mobile+"scan", "application/json", `{}`, nil, 400, "040002", token)
+	assertPersistent()
+	rotated := cfg
+	rotated.Mobile.Code = connectionCode + "-rotated"
+	rotatedHandler, err := New(rotated, auth, service, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSessionRequest := httptest.NewRequest(http.MethodGet, origin+mobile+"state", nil)
+	oldSessionRequest.Header.Set("Authorization", "Bearer "+token)
+	oldSessionResponse := httptest.NewRecorder()
+	rotatedHandler.ServeHTTP(oldSessionResponse, oldSessionRequest)
+	if oldSessionResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("rotated code accepted the old App session: HTTP %d", oldSessionResponse.Code)
+	}
 	call("POST", mobile+"mode", "application/json", `{"active":true}`, nil, 200, "200", token)
 	call("POST", mobile+"scan", "application/json", `{"site":"Surveillance"}`, nil, 400, "040001", token)
 	call("POST", mobile+"scan", "application/json", `{}`, nil, 200, "200", token)
@@ -346,6 +374,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer auth.LogoutMobile(t.Context(), connectionCode, otherToken)
 	call("POST", mobile+"mode", "application/json", `{"active":true}`, nil, 200, "200", otherToken)
 	call("POST", mobile+"phone-search", "application/json", phoneImport, nil, 400, "030503", otherToken)
 	wrongPage := phoneTask.SearchURL + "&page=2"

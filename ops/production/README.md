@@ -16,6 +16,8 @@ App 的 HTTPS 入口通过专用 Cloudflare Tunnel 转发 `/api/mobile/` 到本�
 
 App 连接码和更新目录通过 `/etc/goods-hunter/production.env` 配置。`/opt/goods-hunter/mobile-updates` 由 root 管理，供 Go 服务只读分发安装包和签名热更新。发布步骤见 [Android App](../../mobile/README.md)。
 
+App 登录会话没有固定有效期。要让所有设备重新登录，请在生产配置中换用一个新的连接码，然后重启 `goods-hunter.service`。原连接码对应的 App 会话和下载授权随即失效。App 内的「退出登录」只撤销当前会话。
+
 ## Yahoo 会话
 
 `systemd/` 保存 `wangming` 用户启用的 Yahoo 会话单元，便于核对部署。刷新周期为每天一次，主应用通过 `YAHOO_SESSION_MAX_AGE_SECONDS=172800` 使用 48 小时快照有效期。

@@ -130,7 +130,7 @@ func (a *Service) MobileLogin(ctx context.Context, email, password, code string)
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(data[:])
-	if err := a.redis.Set(ctx, mobileSessionKey(code, token), owner, 7*24*time.Hour).Err(); err != nil {
+	if err := a.redis.Set(ctx, mobileSessionKey(code, token), owner, 0).Err(); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -145,11 +145,21 @@ func (a *Service) AuthenticateMobile(ctx context.Context, code, token string) (s
 	if code == "" || len(token) != 43 {
 		return "", problem.InvalidLogin
 	}
-	owner, err := a.redis.Get(ctx, mobileSessionKey(code, token)).Result()
+	key := mobileSessionKey(code, token)
+	var owner *redis.StringCmd
+	_, err := a.redis.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		owner = tx.Get(ctx, key)
+		// Keep an existing session issued before the time limit was removed.
+		tx.Persist(ctx, key)
+		return nil
+	})
 	if errors.Is(err, redis.Nil) {
 		return "", problem.InvalidLogin
 	}
-	return owner, err
+	if err != nil {
+		return "", err
+	}
+	return owner.Val(), nil
 }
 
 func (a *Service) LogoutMobile(ctx context.Context, code, token string) error {
