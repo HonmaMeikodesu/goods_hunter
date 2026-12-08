@@ -10,20 +10,19 @@ import (
 	"github.com/HonmaMeikodesu/goods_hunter/internal/problem"
 )
 
-// AcceptSearch records app discoveries and returns items due for email delivery.
-func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item, manual bool) ([]model.Item, error) {
+// AcceptSearch records discoveries and reports how many new items reached the App.
+func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item, manual bool) (int, error) {
 	return s.acceptSearch(ctx, w, search, items, manual, false)
 }
 
 // AcceptPhoneResults records a single page without completing the scheduled baseline.
-func (s *Store) AcceptPhoneResults(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item) error {
-	_, err := s.acceptSearch(ctx, w, search, items, false, true)
-	return err
+func (s *Store) AcceptPhoneResults(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item) (int, error) {
+	return s.acceptSearch(ctx, w, search, items, false, true)
 }
 
-func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item, manual, phone bool) ([]model.Item, error) {
-	var pending []model.Item
+func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item, manual, phone bool) (int, error) {
 	table := tables[w.Site]
+	var saved int
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		current, err := lockWatcher(ctx, tx, w.Site, w.ID)
 		if errors.Is(err, problem.TaskNotFound) {
@@ -48,34 +47,38 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 		if err != nil {
 			return err
 		}
+		var pending []model.Item
 		if table.baseline {
 			pending, err = acceptBaselineSearch(ctx, tx, current, search, items, seen, !phone)
 		} else {
 			for _, item := range items {
 				if !seen[item.ID] {
 					pending = append(pending, item)
+					seen[item.ID] = true
 				}
 			}
 		}
 		if err != nil || len(pending) == 0 {
 			return err
 		}
+		var notify bool
 		if !manual && !phone {
 			active, err := activeMode(ctx, tx, w.Owner)
-			if err != nil || !active {
+			if err != nil {
 				return err
 			}
+			notify = !active
 		}
-		if err := saveActiveProducts(ctx, tx, w, pending); err != nil {
+		saved, err = saveActiveProducts(ctx, tx, w.Owner, w.Site, pending, notify)
+		if err != nil {
 			return err
 		}
-		if err := resolveSearchItems(ctx, tx, w, pending, false); err != nil {
-			return err
-		}
-		pending = nil
-		return nil
+		return resolveSearchItems(ctx, tx, w, pending)
 	})
-	return pending, err
+	if err != nil {
+		return 0, err
+	}
+	return saved, nil
 }
 
 func acceptBaselineSearch(ctx context.Context, tx *sql.Tx, w model.Watcher, search model.Condition, items []model.Item, seen map[string]bool, initialize bool) ([]model.Item, error) {
@@ -84,6 +87,7 @@ func acceptBaselineSearch(ctx context.Context, tx *sql.Tx, w model.Watcher, sear
 			if err := insertItem(ctx, tx, w, item, w.Initialized || search.NotifyExisting); err != nil {
 				return nil, err
 			}
+			seen[item.ID] = true
 			continue
 		}
 		if w.Site == model.Xianyu && item.Image != "" {
@@ -180,17 +184,7 @@ func readPending(ctx context.Context, tx *sql.Tx, w model.Watcher) ([]model.Item
 	return pending, rows.Err()
 }
 
-// AcknowledgeDelivery is called only after SMTP accepts the notification.
-func (s *Store) AcknowledgeDelivery(ctx context.Context, w model.Watcher, items []model.Item) error {
-	if len(items) == 0 {
-		return nil
-	}
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		return resolveSearchItems(ctx, tx, w, items, true)
-	})
-}
-
-func resolveSearchItems(ctx context.Context, tx *sql.Tx, w model.Watcher, items []model.Item, emailed bool) error {
+func resolveSearchItems(ctx context.Context, tx *sql.Tx, w model.Watcher, items []model.Item) error {
 	table := tables[w.Site]
 	if !table.baseline {
 		for _, item := range items {
@@ -200,10 +194,6 @@ func resolveSearchItems(ctx context.Context, tx *sql.Tx, w model.Watcher, items 
 		}
 		return nil
 	}
-	fields := "notificationPending=0"
-	if emailed {
-		fields += ", notifiedAt=CURRENT_TIMESTAMP"
-	}
 	const batchSize = 500
 	for start := 0; start < len(items); start += batchSize {
 		batch := items[start:min(len(items), start+batchSize)]
@@ -212,7 +202,7 @@ func resolveSearchItems(ctx context.Context, tx *sql.Tx, w model.Watcher, items 
 		for _, item := range batch {
 			args = append(args, item.ID)
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE "+table.records+" SET "+fields+
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table.records+" SET notificationPending=0"+
 			" WHERE hunterInstanceId=? AND id IN ("+placeholders(len(batch))+")", args...); err != nil {
 			return err
 		}

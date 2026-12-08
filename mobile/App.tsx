@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator, AppState, FlatList, Image, Linking, NativeModules, Platform, Pressable, StyleSheet,
+  ActivityIndicator, AppState, FlatList, Image, Linking, NativeModules, PermissionsAndroid, Platform, Pressable, StyleSheet,
   Switch, Text, TextInput, View, type TextInputProps,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -12,7 +12,7 @@ import {
 } from './design/menma/native';
 import { CornflowerProvider, useCornflower } from './design/menma/react-native';
 import {
-  ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch,
+  ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch, waitForDiscoveries,
   type ActiveState, type Product, type SearchTask, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
 import { createSessionUpdater } from './software-update';
@@ -23,6 +23,11 @@ const waiting = require('./assets/menma/waiting.png');
 type PhoneSearchResult = { pageUrl: string; items: string; diagnosticReport?: string };
 const phoneSearch: { search(url: string): Promise<PhoneSearchResult | null> } | undefined =
   Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
+const androidNotifications: {
+  start(server: string, token: string): Promise<void>;
+  resume(server: string, token: string): Promise<boolean>;
+  stop(): Promise<void>;
+} | undefined = Platform.OS === 'android' ? NativeModules.GoodsHunterDiscoveryNotifications : undefined;
 const taskRoute = phoneSearch ? 'tasks?' + Object.keys(sites).map(site => 'phoneSearch=' + site).join('&') : 'tasks';
 const disabledContainerAlpha = Math.round(cornflowerDisabled.containerOpacity * 255).toString(16).padStart(2, '0');
 
@@ -36,7 +41,10 @@ function AppContent() {
   const [session, setSession] = useState<Session | null | undefined>();
   const [loginError, setLoginError] = useState('');
   useEffect(() => {
-    readSession().then(setSession).catch(() => setSession(null));
+    readSession().catch(() => null).then(result => {
+      if (!result) void androidNotifications?.stop().catch(() => {});
+      setSession(result);
+    });
   }, []);
   useEffect(() => {
     if (Platform.OS === 'android') void setBackgroundColorAsync(colors.surface).catch(() => {});
@@ -46,6 +54,7 @@ function AppContent() {
     if (next) await saveSession(next);
     else {
       if (session && !message) void request(session, 'logout', {}).catch(() => {});
+      await androidNotifications?.stop().catch(() => {});
       await saveSession(null).catch(() => {});
     }
     setLoginError(message);
@@ -126,6 +135,8 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [tasksError, setTasksError] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [notificationBusy, setNotificationBusy] = useState(false);
   const [phoneSearchReport, setPhoneSearchReport] = useState('');
   const [receipt, setReceipt] = useState(session.phoneSearchReceipt);
   const [receiptOpen, setReceiptOpen] = useState(false);
@@ -146,18 +157,20 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     else setError((cause as Error).message);
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (signal?: AbortSignal) => {
     const id = ++refreshID.current;
     try {
       const [next, items] = await Promise.all([
         request<ActiveState>(session, 'state'), request<Product[]>(session, 'products'),
       ]);
-      if (refreshID.current !== id) return;
+      if (signal?.aborted || refreshID.current !== id) return false;
       setState(next);
       setProducts(items);
       setError('');
+      return true;
     } catch (cause) {
-      if (refreshID.current === id) showError(cause);
+      if (!signal?.aborted && refreshID.current === id) showError(cause);
+      return false;
     }
   }, [session, showError]);
 
@@ -176,18 +189,80 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   }, [session, showError]);
 
   useEffect(() => {
-    void refresh();
-    void refreshTasks();
-    void updater.check();
-    const listener = AppState.addEventListener('change', status => {
-      if (status === 'active') {
-        void refresh();
-        void refreshTasks();
-        void updater.check();
+    let foreground: AbortController | undefined;
+
+    async function followDiscoveries(signal: AbortSignal) {
+      let cursor: string | undefined;
+      while (!signal.aborted) {
+        try {
+          const next = await waitForDiscoveries(session, cursor, signal);
+          if (signal.aborted) return;
+          if (next === cursor) continue;
+          if (await refresh(signal)) {
+            cursor = next;
+            continue;
+          }
+        } catch (cause) {
+          if (signal.aborted) return;
+          if (cause instanceof ExpiredSession) {
+            showError(cause);
+            return;
+          }
+        }
+        if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 5_000));
       }
-    });
-    return () => { listener.remove(); refreshID.current++; tasksRequestID.current++; void updater.cancelApk(); };
-  }, [refresh, refreshTasks, updater]);
+    }
+
+    function syncForeground(status: string) {
+      if (status !== 'active') {
+        foreground?.abort();
+        foreground = undefined;
+        return;
+      }
+      if (foreground) return;
+      foreground = new AbortController();
+      const { signal } = foreground;
+      void refresh(signal);
+      void refreshTasks();
+      void updater.check();
+      void followDiscoveries(signal);
+      void androidNotifications?.resume(session.server, session.token).then(enabled => {
+        if (!signal.aborted) setNotificationsEnabled(enabled);
+      }).catch(() => {});
+    }
+
+    const listener = AppState.addEventListener('change', syncForeground);
+    syncForeground(AppState.currentState ?? 'active');
+    return () => {
+      foreground?.abort();
+      listener.remove();
+      refreshID.current++;
+      tasksRequestID.current++;
+      void updater.cancelApk();
+    };
+  }, [refresh, refreshTasks, session, showError, updater]);
+
+  async function toggleNotifications() {
+    if (!androidNotifications || notificationBusy) return;
+    setNotificationBusy(true);
+    setError('');
+    try {
+      if (notificationsEnabled) {
+        await androidNotifications.stop();
+      } else {
+        if (Number(Platform.Version) >= 33) {
+          const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+          if (granted !== PermissionsAndroid.RESULTS.GRANTED) throw new Error('请在系统设置中允许谷子猎手发送通知。');
+        }
+        await androidNotifications.start(session.server, session.token);
+      }
+      setNotificationsEnabled(!notificationsEnabled);
+    } catch (cause) {
+      showError(cause);
+    } finally {
+      setNotificationBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!running) return;
@@ -309,7 +384,10 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         <View style={styles.mode}>
           <View style={styles.grow}>
             <Text style={styles.modeTitle}>{state.active ? '主动模式' : '被动模式'}</Text>
-            <Text style={styles.subtle}>{state.active ? '定时采集的新品会攒在这里，随时可以手动搜索。' : '定时采集，新发现的商品通过邮件通知。'}</Text>
+            <Text style={styles.subtle}>{state.active ? '定时采集的新品会攒在这里，随时可以手动搜索。' : '打开 App 时实时更新「最新发现」，后台的更新会保留。'}</Text>
+            {androidNotifications && (!state.active || notificationsEnabled) ?
+              <Action label={notificationsEnabled ? '关闭系统通知' : '开启系统通知'} disabled={notificationBusy}
+                onPress={() => void toggleNotifications()} /> : null}
           </View>
           <Switch value={state.active} onValueChange={active => void act('mode', { active })} disabled={working}
             accessibilityLabel="主动模式" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
@@ -335,7 +413,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     </>}
     renderItem={({ item }) => <ProductRow item={item} onError={showError} />}
     ListEmptyComponent={<View style={styles.empty}><Image source={waiting} style={styles.menma} />
-      <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的新品。'}</Text></View>}
+      <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的商品动态。'}</Text></View>}
   />;
 }
 

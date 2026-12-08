@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/HonmaMeikodesu/goods_hunter/internal/model"
 )
@@ -37,19 +40,74 @@ func (s *Store) SetActiveMode(ctx context.Context, owner string, active bool) er
 	return err
 }
 
-func saveActiveProducts(ctx context.Context, tx *sql.Tx, w model.Watcher, items []model.Item) error {
+func saveActiveProducts(ctx context.Context, tx *sql.Tx, owner string, site model.Site, items []model.Item, notify bool) (int, error) {
+	// An account's discovery IDs must be visible in order of commit for reconnecting clients.
+	var account string
+	if err := tx.QueryRowContext(ctx, "SELECT email FROM `user` WHERE email=? FOR UPDATE", owner).Scan(&account); err != nil {
+		return 0, err
+	}
+	count := 0
 	for _, item := range items {
-		payload, err := json.Marshal(item)
+		payload, err := json.Marshal(struct {
+			model.Item
+			Notify bool `json:"notify,omitempty"`
+		}{item, notify})
 		if err != nil {
-			return err
+			return 0, err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO active_search_product (userEmail,site,itemId,item) VALUES (?,?,?,?)"+
-			" ON DUPLICATE KEY UPDATE itemId=itemId", w.Owner, w.Site, item.ID, payload)
-		if err != nil {
-			return err
+		_, err = tx.ExecContext(ctx, "INSERT INTO active_search_product (userEmail,site,itemId,item) VALUES (?,?,?,?)",
+			owner, site, item.ID, payload)
+		var conflict *mysql.MySQLError
+		switch {
+		case err == nil:
+			count++
+		case errors.As(err, &conflict) && conflict.Number == 1062:
+		default:
+			return 0, err
 		}
 	}
-	return nil
+	return count, nil
+}
+
+// AcceptPassiveSnapshot saves the App discovery and advances the watcher together.
+func (s *Store) AcceptPassiveSnapshot(ctx context.Context, w model.Watcher, next model.Snapshot, site model.Site, item model.Item) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if next.Status == "sold_out" {
+			if err := deleteWatcher(ctx, tx, w.Site, w.ID, w.Owner); err != nil {
+				return err
+			}
+		} else {
+			snapshot, err := json.Marshal(next)
+			if err != nil {
+				return err
+			}
+			if err := saveSnapshot(ctx, tx, w, string(snapshot)); err != nil {
+				return err
+			}
+		}
+		_, err := saveActiveProducts(ctx, tx, w.Owner, site, []model.Item{item}, true)
+		return err
+	})
+}
+
+type DiscoveryUpdate struct {
+	Cursor uint64 `json:"cursor,string"`
+	Alerts int    `json:"alerts"`
+}
+
+func (s *Store) DiscoveryUpdate(ctx context.Context, owner string, after *uint64) (DiscoveryUpdate, error) {
+	var update DiscoveryUpdate
+	if after == nil {
+		err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM active_search_product WHERE userEmail=?", owner).Scan(&update.Cursor)
+		return update, err
+	}
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0),"+
+		" COUNT(CASE WHEN viewed=0 AND JSON_UNQUOTE(JSON_EXTRACT(item,'$.notify'))='true' THEN 1 END)"+
+		" FROM active_search_product WHERE userEmail=? AND id>?", owner, *after).Scan(&update.Cursor, &update.Alerts)
+	if update.Cursor == 0 {
+		update.Cursor = *after
+	}
+	return update, err
 }
 
 func (s *Store) ActiveProducts(ctx context.Context, owner string) ([]ActiveProduct, error) {

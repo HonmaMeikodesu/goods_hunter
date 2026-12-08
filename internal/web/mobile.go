@@ -25,6 +25,7 @@ func (s *server) registerMobileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mobile/scan", s.mobileHTTPS(s.withMobileLogin(s.mobileScan)))
 	mux.HandleFunc("POST /api/mobile/phone-search", s.mobileHTTPS(s.withMobileLogin(s.mobilePhoneSearch)))
 	mux.HandleFunc("GET /api/mobile/products", s.mobileHTTPS(s.withMobileLogin(s.mobileProducts)))
+	mux.HandleFunc("GET /api/mobile/discoveries", s.mobileHTTPS(s.withMobileLogin(s.mobileDiscoveries)))
 	mux.HandleFunc("POST /api/mobile/viewed", s.mobileHTTPS(s.withMobileLogin(s.mobileViewed)))
 }
 
@@ -99,12 +100,26 @@ func (s *server) withMobileLogin(handler authedHandler) http.HandlerFunc {
 			return
 		}
 		data, err := handler(r, owner)
-		s.respond(w, r, data, err)
+		if r.Context().Err() == nil {
+			s.respond(w, r, data, err)
+		}
 	}
 }
 
 func (s *server) mobileState(r *http.Request, owner string) (any, error) {
 	return s.hunters.ActiveState(r.Context(), owner)
+}
+
+func (s *server) mobileDiscoveries(r *http.Request, owner string) (any, error) {
+	var after *uint64
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		cursor, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			return nil, problem.InvalidRequest
+		}
+		after = &cursor
+	}
+	return s.hunters.WaitForDiscoveries(r.Context(), owner, after)
 }
 
 type mobileSearchTask struct {
@@ -229,7 +244,7 @@ func (s *server) mobileProducts(r *http.Request, owner string) (any, error) {
 		item := product.Item
 		rows = append(rows, mobileProduct{ID: product.ID, Site: product.Site, Name: item.Name,
 			Price: item.SearchPrice(product.Site), URL: item.URL, Image: item.Image, FoundAt: product.FoundAt,
-			Sold: product.Site == model.Mercari && item.Status != "STATUS_ON_SALE"})
+			Sold: item.Status == "sold_out" || (!item.ListingUpdate && product.Site == model.Mercari && item.Status != "STATUS_ON_SALE")})
 	}
 	return rows, nil
 }

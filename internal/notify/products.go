@@ -5,8 +5,6 @@ import (
 	_ "embed"
 	"html/template"
 	"net/url"
-	"path"
-	"strings"
 
 	"github.com/HonmaMeikodesu/goods_hunter/internal/market"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/model"
@@ -23,52 +21,8 @@ type card struct {
 	Image    string
 	Price    string
 	Sold     bool
-	WatchURL string
 	StopURL  string
 	OldPrice string
-	TwoLines bool
-}
-
-func SearchMessage(w model.Watcher, condition model.Condition, items []model.Item, publicURL string) (Message, error) {
-	cards := make([]card, 0, len(items))
-	subject := searchSubject(w.Site, condition.Keyword)
-	for _, item := range items {
-		product := card{Name: item.Name, URL: item.URL, Image: item.Image, Price: item.SearchPrice(w.Site)}
-		site, id := strings.ToLower(string(w.Site)), item.ID
-		switch w.Site {
-		case model.Mercari:
-			product.Sold = item.Status != "STATUS_ON_SALE"
-		case model.Surugaya:
-			if u, err := url.Parse(item.URL); err == nil {
-				id = path.Base(strings.TrimRight(u.Path, "/"))
-			}
-		case model.Xianyu:
-			product.TwoLines = true
-		}
-		if !w.Site.UsesBaseline() {
-			query := url.Values{"type": {site}, "goodId": {id}}
-			product.WatchURL = publicURL + "/goods/registerSurveillanceWatcher?" + query.Encode()
-		}
-		cards = append(cards, product)
-	}
-	return renderProducts(w.Owner, subject, cards)
-}
-
-func searchSubject(site model.Site, keyword string) string {
-	switch site {
-	case model.Xianyu:
-		return "闲鱼 新发现商品：" + keyword
-	case model.YahooFleamarket:
-		return "Yahoo!フリマ 新发现商品：" + keyword
-	case model.Yahoo:
-		return "New update on yahoo auctions of your interest, keyword:" + keyword
-	case model.Surugaya:
-		return "New update on surugaya auctions of your interest, keyword:" + keyword
-	case model.Mandarake:
-		return "New update on Mandarake goods of your interest, keyword:" + keyword
-	default:
-		return "New update on mercari goods of your interest, keyword:" + keyword
-	}
 }
 
 func SnapshotMessage(w model.Watcher, detailSite string, current, next model.Snapshot, publicURL string) (Message, error) {

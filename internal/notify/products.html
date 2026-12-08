@@ -21,13 +21,10 @@
   <div class="product" style="max-width:640px;margin:0 auto 16px;padding:16px;border:1px solid #C4C6D0;border-radius:12px;background-color:#F5F3F7;color:#1B1B1F">
     <a class="product-link" style="color:#235CB1;text-decoration:underline" href="{{.URL}}">
       {{if .Image}}<img src="{{.Image}}" alt="" width="180" style="max-width:100%;height:auto;border-radius:8px">{{end}}
-      {{if .TwoLines}}
-      <p title="{{.Name}}" style="margin:8px 0;line-height:20px;max-height:40px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere">{{.Name}}</p>
-      {{else}}<p style="margin:8px 0">{{.Name}}</p>{{end}}
+      <p style="margin:8px 0">{{.Name}}</p>
     </a>
     {{if .Sold}}<p class="sold" style="display:inline-block;margin:0 8px 0 0;padding:4px 8px;border-radius:8px;background-color:#FFDDB2;color:#624000">已售出</p>{{end}}
     {{if .OldPrice}}<span class="old-price" style="color:#44474E">{{.OldPrice}} → </span>{{end}}<strong class="price" style="color:#235CB1">{{.Price}}</strong>
-    {{if .WatchURL}}<p style="margin:12px 0 0"><a class="product-link" style="color:#235CB1;text-decoration:underline" href="{{.WatchURL}}">监控此商品</a></p>{{end}}
     {{if .StopURL}}<p style="margin:12px 0 0"><a class="product-link" style="color:#235CB1;text-decoration:underline" href="{{.StopURL}}">停止监控</a></p>{{end}}
   </div>
   {{end}}

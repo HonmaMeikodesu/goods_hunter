@@ -38,7 +38,7 @@ func (s *Service) ActiveState(ctx context.Context, owner string) (ActiveState, e
 	}
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
-	return ActiveState{Active: active, Sites: s.scanStatuses(owner)}, nil
+	return s.scanState(owner, active), nil
 }
 
 func (s *Service) SetActiveMode(ctx context.Context, owner string, active bool) error {
@@ -98,8 +98,12 @@ func (s *Service) AcceptPhoneSearch(ctx context.Context, owner string, site mode
 	}
 	// Recheck active mode in the write transaction. Phone results go to the app only.
 	if len(items) > 0 {
-		if err := s.db.AcceptPhoneResults(ctx, w, condition, items); err != nil {
+		saved, err := s.db.AcceptPhoneResults(ctx, w, condition, items)
+		if err != nil {
 			return 0, err
+		}
+		if saved > 0 {
+			s.signalDiscoveries(w.Owner)
 		}
 	}
 	return len(items), nil
@@ -134,7 +138,7 @@ func (s *Service) StartScan(ctx context.Context, owner string, site model.Site) 
 	defer s.scanMu.Unlock()
 	for _, scan := range s.scans[owner] {
 		if scan.Running {
-			return ActiveState{Active: true, Sites: s.scanStatuses(owner)}, nil
+			return s.scanState(owner, true), nil
 		}
 	}
 	scans := make(map[model.Site]*siteScan, len(bySite))
@@ -144,7 +148,7 @@ func (s *Service) StartScan(ctx context.Context, owner string, site model.Site) 
 		scans[site] = scan
 		go s.scanSite(keys, scan)
 	}
-	return ActiveState{Active: true, Sites: s.scanStatuses(owner)}, nil
+	return s.scanState(owner, true), nil
 }
 
 func (s *Service) retrySite(owner string, site model.Site) ActiveState {
@@ -155,18 +159,18 @@ func (s *Service) retrySite(owner string, site model.Site) ActiveState {
 		scan.Running, scan.failed, scan.Failed, scan.Error = true, nil, 0, ""
 		go s.scanSite(keys, scan)
 	}
-	return ActiveState{Active: true, Sites: s.scanStatuses(owner)}
+	return s.scanState(owner, true)
 }
 
-// scanStatuses requires scanMu and returns a copy for the caller.
-func (s *Service) scanStatuses(owner string) []SiteStatus {
+// scanState requires scanMu and returns a copy for the caller.
+func (s *Service) scanState(owner string, active bool) ActiveState {
 	statuses := make([]SiteStatus, 0, len(model.Sites))
 	for _, site := range model.Sites {
 		if scan := s.scans[owner][site]; scan != nil {
 			statuses = append(statuses, scan.SiteStatus)
 		}
 	}
-	return statuses
+	return ActiveState{Active: active, Sites: statuses}
 }
 
 func (s *Service) scanSite(keys []jobKey, scan *siteScan) {

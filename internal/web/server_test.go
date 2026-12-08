@@ -199,6 +199,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	call("GET", mobile+"state", "", "", nil, 401, "010102", oldToken)
 	call("GET", mobile+"tasks", "", "", oldCookies, 401, "010102")
 	call("POST", mobile+"phone-search", "application/json", `{}`, oldCookies, 401, "010102")
+	call("GET", mobile+"discoveries", "", "", oldCookies, 401, "010102")
 	passwordOnly, _ := json.Marshal(credentials{Email: legacyEmail, Password: password})
 	call("POST", mobile+"login", "application/json", string(passwordOnly), nil, 403, "040003")
 	loginBody, _ := json.Marshal(map[string]string{"email": legacyEmail, "password": password, "connectionCode": connectionCode})
@@ -211,6 +212,11 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	defer auth.LogoutMobile(t.Context(), connectionCode, token)
 	keyDigest := sha256.Sum256([]byte(connectionCode + "\x00" + token))
 	sessionKey := "goods-hunter:mobile-session:" + hex.EncodeToString(keyDigest[:])
+	call("GET", mobile+"discoveries?after=invalid", "", "", nil, 400, "040001", token)
+	initialDiscoveries := call("GET", mobile+"discoveries", "", "", nil, 200, "200", token)
+	if initialDiscoveries.Header().Get("Cache-Control") != "no-store" || !strings.Contains(initialDiscoveries.Body.String(), `"cursor":"0","alerts":0`) {
+		t.Fatalf("unexpected first discovery cursor: %s", initialDiscoveries.Body)
+	}
 	assertPersistent := func() {
 		t.Helper()
 		if ttl, err := cache.TTL(t.Context(), sessionKey).Result(); err != nil || ttl != -1 {
@@ -554,6 +560,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		t.Fatal("mobile session could not authorize its APK download")
 	}
 	call("POST", mobile+"logout", "application/json", `{}`, nil, 200, "200", token)
+	call("GET", mobile+"discoveries", "", "", nil, 401, "010102", token)
 	call("GET", mobile+"products", "", "", nil, 401, "010102", token)
 	call("GET", grantPath, "", "", nil, 401, "", token)
 }

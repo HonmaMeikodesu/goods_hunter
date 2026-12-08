@@ -50,20 +50,24 @@ type Watcher struct {
 }
 
 type Item struct {
-	ID          string
-	Name        string
-	URL         string
-	Image       string
-	Price       string
-	MarketPrice string
-	Amount      int64
-	BuyNow      *int64
-	BidCount    *int64
-	Status      string
-	PublishedAt *string
+	ID            string
+	Name          string
+	URL           string
+	Image         string
+	Price         string
+	MarketPrice   string
+	Amount        int64
+	BuyNow        *int64
+	BidCount      *int64
+	Status        string
+	PublishedAt   *string
+	ListingUpdate bool `json:",omitempty"`
 }
 
 func (i Item) SearchPrice(site Site) string {
+	if i.ListingUpdate {
+		return i.Price
+	}
 	switch site {
 	case Mercari:
 		return cmp.Or(i.Price, "价格暂缺")

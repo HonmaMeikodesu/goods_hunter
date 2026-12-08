@@ -204,20 +204,30 @@ func (s *Store) UpdateWatcher(ctx context.Context, w model.Watcher) error {
 
 func (s *Store) DeleteWatcher(ctx context.Context, site model.Site, id, owner string) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		current, err := lockWatcher(ctx, tx, site, id)
-		if err != nil {
-			return err
-		}
-		if current.Owner != owner {
-			return problem.TaskPermission
-		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM "+tables[site].watchers+" WHERE hunterInstanceId=? AND userEmail=?", id, owner)
-		return err
+		return deleteWatcher(ctx, tx, site, id, owner)
 	})
 }
 
+func deleteWatcher(ctx context.Context, tx *sql.Tx, site model.Site, id, owner string) error {
+	current, err := lockWatcher(ctx, tx, site, id)
+	if err != nil {
+		return err
+	}
+	if current.Owner != owner {
+		return problem.TaskPermission
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM "+tables[site].watchers+" WHERE hunterInstanceId=? AND userEmail=?", id, owner)
+	return err
+}
+
 func (s *Store) SaveSnapshot(ctx context.Context, w model.Watcher, snapshot string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE surveillance_record SET snapshot=? WHERE hunterInstanceId=? AND userEmail=?",
+	return saveSnapshot(ctx, s.db, w, snapshot)
+}
+
+func saveSnapshot(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, w model.Watcher, snapshot string) error {
+	_, err := db.ExecContext(ctx, "UPDATE surveillance_record SET snapshot=? WHERE hunterInstanceId=? AND userEmail=?",
 		snapshot, w.ID, w.Owner)
 	return err
 }

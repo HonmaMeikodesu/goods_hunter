@@ -40,13 +40,9 @@ func (f *fixtureCollector) YahooHeartbeat(context.Context) string { return f.hea
 
 type fixtureSender struct {
 	outbox []notify.Message
-	fail   bool
 }
 
 func (f *fixtureSender) Send(_ context.Context, message notify.Message) error {
-	if f.fail {
-		return errors.New("fixture SMTP failure")
-	}
 	f.outbox = append(f.outbox, message)
 	return nil
 }
@@ -124,26 +120,51 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 		}
 		s.run(ctx, j, j.generation)
 	}
+	mine := s.discoverySignal(owner)
+	other := s.discoverySignal("other@example.invalid")
+	type result struct {
+		update store.DiscoveryUpdate
+		err    error
+	}
+	waits := make(chan result, 1)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelWait()
+	go func() {
+		var after uint64
+		update, err := s.WaitForDiscoveries(waitCtx, owner, &after)
+		waits <- result{update, err}
+	}()
 	run(model.Mercari, mercariID)
 	run(model.Mercari, mercariID)
+	select {
+	case <-mine:
+	default:
+		t.Fatal("new discovery did not wake its account's listeners")
+	}
+	select {
+	case <-other:
+		t.Fatal("one account's discovery woke another account's listeners")
+	default:
+	}
+	cursor := expectAlerts(t, db, owner, 0, 1)
+	if got := <-waits; got.err != nil || got.update.Cursor != cursor || got.update.Alerts != 1 {
+		t.Fatalf("waiting App result = %+v (%v)", got.update, got.err)
+	}
 	var recorded int
 	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM search_scan_record WHERE site=? AND watcherId=? AND outcome='VALID'",
 		model.Mercari, mercariID).Scan(&recorded); err != nil || recorded != 2 {
 		t.Fatalf("recorded %d Mercari scans for the task, want 2 (error %v)", recorded, err)
 	}
-	if len(sender.outbox) != 1 || strings.Contains(sender.outbox[0].HTML, "Already seen") ||
-		!strings.Contains(sender.outbox[0].HTML, "价格暂缺") {
-		t.Fatalf("legacy Mercari deduplication or rendering failed")
+	if len(sender.outbox) != 0 {
+		t.Fatal("passive Mercari scan sent an email")
 	}
 	run(model.Xianyu, xianyuID)
 	run(model.Xianyu, xianyuID)
-	if len(sender.outbox) != 2 {
-		t.Fatalf("pending Xianyu notification delivered %d times", len(sender.outbox)-1)
-	}
-	for _, want := range []string{"https://img.alicdn.com/fixture.jpg", "人民币 ¥14.99", "&lt;商品&gt; 完整标题", "-webkit-line-clamp:2"} {
-		if !strings.Contains(sender.outbox[1].HTML, want) {
-			t.Errorf("Xianyu notification missing %q", want)
-		}
+	cursor = expectAlerts(t, db, owner, cursor, 1)
+	products, err := db.ActiveProducts(ctx, owner)
+	if err != nil || len(products) != 2 || products[0].Item.Image != "https://img.alicdn.com/fixture.jpg" ||
+		products[0].Item.SearchPrice(model.Xianyu) != "人民币 ¥14.99" || products[0].Item.Name != "<商品> 完整标题" {
+		t.Fatalf("pending Xianyu item was not migrated to the App: %+v (%v)", products, err)
 	}
 
 	flea := model.Watcher{Site: model.YahooFleamarket, Owner: owner, Schedule: "* * * * *",
@@ -166,21 +187,27 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	collector.search = func(model.Site, model.Condition) ([]model.Item, error) { return current, nil }
 	run(model.YahooFleamarket, flea.ID)
 	assertInitialized(t, db, flea, true)
-	if len(sender.outbox) != 2 {
-		t.Fatal("first baseline unexpectedly sent mail")
+	if len(sender.outbox) != 0 || expectAlerts(t, db, owner, cursor, 0) != cursor {
+		t.Fatal("first baseline unexpectedly sent a notification")
 	}
 	current = append(current, model.Item{ID: "h456", Name: "New after baseline", Amount: 850, Status: "OPEN"})
-	sender.fail = true
 	run(model.YahooFleamarket, flea.ID)
-	sender.fail = false
+	products, err = db.ActiveProducts(ctx, owner)
+	if err != nil || len(products) != 3 || products[0].Item.Name != "New after baseline" {
+		t.Fatalf("disconnected App lost a discovery: %+v (%v)", products, err)
+	}
 
-	// A restart followed by an empty, valid scan still drains the persisted queue.
+	// An offline client can catch up from its previous cursor after a process restart.
 	s = newService()
+	reconnected, err := s.WaitForDiscoveries(ctx, owner, &cursor)
+	if err != nil || reconnected.Alerts != 1 || reconnected.Cursor <= cursor {
+		t.Fatalf("reconnect discovery update = %+v (%v)", reconnected, err)
+	}
+	cursor = reconnected.Cursor
 	current = nil
 	run(model.YahooFleamarket, flea.ID)
-	run(model.YahooFleamarket, flea.ID)
-	if len(sender.outbox) != 3 || !strings.Contains(sender.outbox[2].HTML, "New after baseline") {
-		t.Fatal("pending Yahoo!フリマ notification was lost or duplicated")
+	if len(sender.outbox) != 0 || expectAlerts(t, db, owner, cursor, 0) != cursor {
+		t.Fatal("Yahoo!フリマ discovery was duplicated")
 	}
 	flea.Schedule = "*/20 * * * *"
 	flea.Condition = `{"keyword":"缶バッジ","excludeKeywords":[" A ","b","B"]}`
@@ -209,8 +236,8 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 		t.Fatal(updateErr)
 	}
 	assertInitialized(t, db, flea, false)
-	if len(sender.outbox) != 3 {
-		t.Fatal("stale scan sent mail after the condition changed")
+	if len(sender.outbox) != 0 || expectAlerts(t, db, owner, cursor, 0) != cursor {
+		t.Fatal("stale scan sent a notification after the condition changed")
 	}
 
 	detail := model.Watcher{Site: model.Surveillance, Owner: owner, Schedule: "0 * * * *", Condition: `{"type":"mercari","goodId":"m123"}`}
@@ -237,17 +264,40 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	if _, err := db.Watcher(ctx, model.Surveillance, detail.ID); !errors.Is(err, problem.TaskNotFound) {
 		t.Fatalf("sold item task is still present: %v", err)
 	}
-	if len(sender.outbox) != 5 || !strings.Contains(sender.outbox[3].HTML, "¥123 →") ||
-		!strings.Contains(sender.outbox[4].HTML, "已售出") {
-		t.Fatal("single-item notifications were not delivered")
+	if len(sender.outbox) != 0 {
+		t.Fatal("passive single-item watch sent an email")
+	}
+	cursor = expectAlerts(t, db, owner, cursor, 2)
+	products, err = db.ActiveProducts(ctx, owner)
+	if err != nil || len(products) != 5 || products[0].Item.Status != "sold_out" || products[1].Item.Price != "¥123 → ¥100" {
+		t.Fatalf("single-item updates were not archived in the App: %+v (%v)", products, err)
+	}
+	viewed := make([]uint64, 0, len(products))
+	for _, product := range products {
+		viewed = append(viewed, product.ID)
+	}
+	if err := db.MarkActiveProductsViewed(ctx, owner, viewed); err != nil {
+		t.Fatal(err)
+	}
+	if expectAlerts(t, db, owner, 0, 0) != cursor {
+		t.Fatal("marking discoveries viewed changed the saved cursor")
 	}
 
 	checkYahooAlert(t, s, collector, sender)
 	checkYesterdayScans(t, s, raw)
-	checkActiveSearch(t, s, collector, sender, owner, mercariID)
+	checkActiveSearch(t, s, collector, sender, owner, mercariID, cursor)
 }
 
-func checkActiveSearch(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, owner, mercariID string) {
+func expectAlerts(t *testing.T, db *store.Store, owner string, after uint64, want int) uint64 {
+	t.Helper()
+	update, err := db.DiscoveryUpdate(t.Context(), owner, &after)
+	if err != nil || update.Alerts != want || (want > 0 && update.Cursor <= after) {
+		t.Fatalf("discovery update after %d = %+v, want %d alerts (%v)", after, update, want, err)
+	}
+	return update.Cursor
+}
+
+func checkActiveSearch(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, owner, mercariID string, cursor uint64) {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := s.StartScan(ctx, owner, ""); err != problem.ActiveModeOff {
@@ -318,18 +368,19 @@ func checkActiveSearch(t *testing.T, s *Service, collector *fixtureCollector, se
 	}
 	s.run(ctx, job, job.generation)
 	if products, err = s.ActiveProducts(ctx, owner); err != nil || len(products) != 2 || len(sender.outbox) != outbox {
-		t.Fatalf("active cron did not accumulate without email: %v, %v", products, err)
+		t.Fatalf("active cron did not silently accumulate: %v, %v", products, err)
 	}
+	cursor = expectAlerts(t, s.db, owner, cursor, 0)
 	if err := s.SetActiveMode(ctx, owner, false); err != nil {
 		t.Fatal(err)
 	}
 	collector.search = func(model.Site, model.Condition) ([]model.Item, error) {
-		return []model.Item{{ID: "m-scheduled-app", Name: "Previously discovered"}, {ID: "m-email", Name: "Email discovery"}}, nil
+		return []model.Item{{ID: "m-scheduled-app", Name: "Previously discovered"}, {ID: "m-passive", Name: "Passive discovery"}}, nil
 	}
 	s.run(ctx, job, job.generation)
-	if len(sender.outbox) != outbox+1 || !strings.Contains(sender.outbox[outbox].HTML, "Email discovery") ||
-		strings.Contains(sender.outbox[outbox].HTML, "Previously discovered") {
-		t.Fatal("switching back to email changed legacy deduplication")
+	expectAlerts(t, s.db, owner, cursor, 1)
+	if len(sender.outbox) != outbox {
+		t.Fatal("switching to passive mode sent email")
 	}
 }
 

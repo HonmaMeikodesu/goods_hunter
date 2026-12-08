@@ -27,20 +27,22 @@ type Collector interface {
 }
 
 type Service struct {
-	ctx       context.Context
-	db        *store.Store
-	cache     *redis.Client
-	collector Collector
-	sender    notify.Sender
-	logger    *slog.Logger
-	cfg       config.Config
-	cron      *cron.Cron
-	queue     chan struct{}
-	mu        sync.Mutex
-	jobs      map[jobKey]*job
-	scanMu    sync.Mutex
-	scans     map[string]map[model.Site]*siteScan
-	scanSlots chan struct{}
+	ctx              context.Context
+	db               *store.Store
+	cache            *redis.Client
+	collector        Collector
+	sender           notify.Sender
+	logger           *slog.Logger
+	cfg              config.Config
+	cron             *cron.Cron
+	queue            chan struct{}
+	mu               sync.Mutex
+	jobs             map[jobKey]*job
+	scanMu           sync.Mutex
+	scans            map[string]map[model.Site]*siteScan
+	scanSlots        chan struct{}
+	discoveryMu      sync.Mutex
+	discoverySignals map[string]chan struct{}
 }
 
 type jobKey struct {
@@ -63,6 +65,7 @@ func New(ctx context.Context, cfg config.Config, db *store.Store, cache *redis.C
 		cron: cron.New(cron.WithLocation(cfg.Location)),
 		jobs: make(map[jobKey]*job), queue: make(chan struct{}, 1),
 		scans: make(map[string]map[model.Site]*siteScan), scanSlots: make(chan struct{}, 3),
+		discoverySignals: make(map[string]chan struct{}),
 	}
 }
 
@@ -170,12 +173,16 @@ func (s *Service) remove(ctx context.Context, j *job, owner string) error {
 	if err := s.db.DeleteWatcher(ctx, j.key.site, j.key.id, owner); err != nil {
 		return err
 	}
+	s.forget(j)
+	return nil
+}
+
+func (s *Service) forget(j *job) {
 	s.cron.Remove(j.entry)
 	j.deleted = true
 	s.mu.Lock()
 	delete(s.jobs, j.key)
 	s.mu.Unlock()
-	return nil
 }
 
 func (s *Service) findJob(key jobKey) *job {
@@ -306,29 +313,14 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	if j.deleted || generation != j.generation {
 		return problem.TaskNotFound
 	}
-	if err := s.deliverSearch(ctx, w, condition, items, manual); err != nil {
+	saved, err := s.db.AcceptSearch(ctx, w, condition, items, manual)
+	if err != nil {
 		s.logWatcherError(j, err)
 		return err
 	}
-	return nil
-}
-
-func (s *Service) deliverSearch(ctx context.Context, w model.Watcher, condition model.Condition, items []model.Item, manual bool) error {
-	pending, err := s.db.AcceptSearch(ctx, w, condition, items, manual)
-	if err != nil || len(pending) == 0 {
-		return err
+	if saved > 0 {
+		s.signalDiscoveries(w.Owner)
 	}
-	message, err := notify.SearchMessage(w, condition, pending, s.cfg.PublicURL)
-	if err != nil {
-		return err
-	}
-	if err := s.sender.Send(ctx, message); err != nil {
-		return err
-	}
-	if err := s.db.AcknowledgeDelivery(ctx, w, pending); err != nil {
-		return err
-	}
-	s.logger.Info("Search notification sent", "site", w.Site, "id", w.ID, "items", len(pending))
 	return nil
 }
 
@@ -360,6 +352,20 @@ func (s *Service) deliverSnapshot(ctx context.Context, j *job, w model.Watcher, 
 	}
 	sold := next.Status == "sold_out"
 	if previous.Status == "" || previous.Status == "invalid" || previous.Price != next.Price || (sold && previous.Status != next.Status) {
+		active, err := s.db.ActiveMode(ctx, w.Owner)
+		if err != nil {
+			return err
+		}
+		if !active {
+			if err := s.deliverPassiveSnapshot(ctx, w, condition, previous, next); err != nil {
+				return err
+			}
+			s.signalDiscoveries(w.Owner)
+			if sold {
+				s.forget(j)
+			}
+			return nil
+		}
 		message, err := notify.SnapshotMessage(w, condition.DetailSite, previous, next, s.cfg.PublicURL)
 		if err != nil {
 			return err
@@ -376,6 +382,23 @@ func (s *Service) deliverSnapshot(ctx context.Context, j *job, w model.Watcher, 
 		return s.remove(ctx, j, w.Owner)
 	}
 	return nil
+}
+
+func (s *Service) deliverPassiveSnapshot(ctx context.Context, w model.Watcher, condition model.Condition, previous, next model.Snapshot) error {
+	site := map[string]model.Site{
+		"mercari": model.Mercari, "yahoo": model.Yahoo, "surugaya": model.Surugaya, "mandarake": model.Mandarake,
+	}[condition.DetailSite]
+	item := model.Item{
+		ID: model.NewID(), Name: next.Name, URL: market.DetailURL(condition.DetailSite, next.ID),
+		Price: next.Price, Status: next.Status, ListingUpdate: true,
+	}
+	if len(next.Thumbnails) > 0 {
+		item.Image = next.Thumbnails[0]
+	}
+	if previous.Price != "" && next.Price != "" && previous.Price != next.Price {
+		item.Price = previous.Price + " → " + next.Price
+	}
+	return s.db.AcceptPassiveSnapshot(ctx, w, next, site, item)
 }
 
 func (s *Service) logWatcherError(j *job, err error) {

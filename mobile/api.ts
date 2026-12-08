@@ -108,6 +108,14 @@ export async function request<T>(session: Session, route: string, body?: object)
   return (await requestResponse<T>(session, route, body)).reply.data;
 }
 
+export async function waitForDiscoveries(session: Session, after: string | undefined, signal: AbortSignal): Promise<string> {
+  const route = after === undefined ? 'discoveries' : `discoveries?after=${encodeURIComponent(after)}`;
+  const { reply } = await requestResponse<{ cursor: string }>(session, route, undefined, { signal, timeoutMs: 30_000 });
+  const cursor = reply.data?.cursor;
+  if (typeof cursor !== 'string' || !/^\d{1,20}$/.test(cursor)) throw new Error('暂时无法读取商品动态。');
+  return cursor;
+}
+
 export async function submitPhoneSearch(
   session: Session, site: Site, body: { taskId: string; pageUrl: string; items: unknown[] },
 ): Promise<PhoneSearchReceipt> {
@@ -117,12 +125,16 @@ export async function submitPhoneSearch(
   return phoneSearchReceipt(site, body.items.length, reply, response.headers);
 }
 
-async function requestResponse<T>(session: Session, route: string, body?: object) {
+async function requestResponse<T>(session: Session, route: string, body?: object,
+  { signal, timeoutMs = 15_000 }: { signal?: AbortSignal; timeoutMs?: number } = {}) {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (session.token) headers.Authorization = `Bearer ${session.token}`;
   if (body) headers['Content-Type'] = 'application/json';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15_000);
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, timeoutMs);
   let response: Response;
   let reply: { code: string; data: T; msg?: unknown; requestId?: unknown };
   try {
@@ -135,6 +147,7 @@ async function requestResponse<T>(session: Session, route: string, body?: object
     throw new Error('服务连接失败，请检查网络和服务地址。');
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
   }
   if (response.status === 401) throw new ExpiredSession('登录已过期，请重新登录。');
   if (reply.code === '030301') throw new Error('邮箱或密码错误。');
