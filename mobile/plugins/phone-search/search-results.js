@@ -22,6 +22,11 @@
   const xianyuWebViewCards = ':scope > div[class*="list-container"] > a[class*="item-wrap"][href]';
   const mobileContainer = '#content .container.main_container';
   const mobileCardSelector = mobileContainer + ' > .container > .wrapper > .boxB';
+  const mercariItemLink = 'li[data-testid="item-cell"] a[data-testid="thumbnail-link"]';
+  const mercariSearchLinks = `#item-grid ${mercariItemLink}, [data-testid="search-item-grid"] ${mercariItemLink}, ` +
+    `${mercariItemLink}[data-location^="search_result:"][data-location*=":item_list:"]`;
+  const mandarakeCards = '.entry .thumlarge .block';
+  const xianyuVerificationSelector = 'iframe[src*="passport.goofish.com/"], #nc_1_wrapper';
   const productPath = /^\/product\/(?:detail|other)\//;
   const productLink = /^(?:https:\/\/www\.suruga-ya\.jp)?\/product\/(?:detail|other)\/([A-Za-z0-9]+)\/?(?:[?#]|$)/;
   const publicPathParts = new Set(['smp', 'sp', 'mobile', 'product', 'products', 'detail', 'other', 'item', 'items',
@@ -693,9 +698,7 @@
   }
 
   function readMercari() {
-    const link = 'li[data-testid="item-cell"] a[data-testid="thumbnail-link"]';
-    const candidates = [...document.querySelectorAll('#item-grid ' + link + ', [data-testid="search-item-grid"] ' + link +
-      ', ' + link + '[data-location^="search_result:"][data-location*=":item_list:"]')];
+    const candidates = [...document.querySelectorAll(mercariSearchLinks)];
     report.resultContainer = candidates.length > 0 || document.querySelector('#item-grid, [data-testid="search-item-grid"]') !== null;
     if (verifiedEmpty('main p, main h2, main h3, [data-testid="search-no-results"], #item-grid p',
       ['該当する商品が見つかりませんでした', '該当する商品がありません', '該当する商品はありません'])) return encode([]);
@@ -712,7 +715,7 @@
   }
 
   function readMandarake() {
-    const candidates = [...document.querySelectorAll('.entry .thumlarge .block')];
+    const candidates = [...document.querySelectorAll(mandarakeCards)];
     report.resultContainer = document.querySelector('.entry .thumlarge') !== null;
     if (verifiedEmpty('.list_nav__count, .entry p, .entry h2, .entry .notice',
       ['検索結果0', '検索結果0件', '該当する商品がありません', '該当する商品はありません'])) return encode([]);
@@ -813,7 +816,7 @@
   }
 
   function readXianyu(titleLengthsOnly = false) {
-    const markers = [...document.querySelectorAll('iframe[src*="passport.goofish.com/"], #nc_1_wrapper')];
+    const markers = [...document.querySelectorAll(xianyuVerificationSelector)];
     const visibleMarkers = markers.filter(visible).length;
     report.verificationMarkers += markers.length;
     report.visibleVerificationMarkers += visibleMarkers;
@@ -836,6 +839,41 @@
       return { href: id ? target.origin + '/item?id=' + id : '', name: xianyuTitle(card), price: xianyuFen(card),
         image: imageSource(card.querySelector('[class*="feeds-image-container--"] img')) };
     }, true);
+  }
+
+  function setSearchLayout(desktop) {
+    if (window !== window.top || !document.head) return reply('layout-waiting');
+    if (site === 'XIANYU' && [...document.querySelectorAll(xianyuVerificationSelector)].some(visible)) {
+      return reply('verification');
+    }
+    const override = document.head.querySelector('meta[data-goods-hunter-viewport]');
+    if (!desktop) {
+      if (override) {
+        const original = [...document.head.querySelectorAll('meta[name="viewport" i]')].reverse().find(tag => tag !== override);
+        // Removing a viewport tag alone can leave its width in effect.
+        override.content = original?.content ?? 'width=device-width';
+        override.remove();
+      }
+      return reply('layout-standard');
+    }
+    const cardSelectors = {
+      SURUGAYA: `${legacyCardSelector}, ${mobileCardSelector}`,
+      MERCARI: mercariSearchLinks,
+      MANDARAKE: mandarakeCards,
+      YAHOO: `${yahooTitles}, ${yahooLegacyCards}`,
+      YAHOO_FLEAMARKET: 'a[href^="/item/"]',
+      XIANYU: `${xianyuLegacyCards}, ${xianyuWebViewCards.replace(':scope', xianyuWebViewRoot)}`,
+    };
+    const selector = cardSelectors[site];
+    if (!selector || ![...document.querySelectorAll(selector)].some(visible)) return reply('layout-waiting');
+    if (!override) {
+      const viewport = document.createElement('meta');
+      viewport.setAttribute('data-goods-hunter-viewport', '');
+      viewport.name = 'viewport';
+      viewport.content = 'width=1200';
+      document.head.appendChild(viewport);
+    }
+    return reply('layout-wide');
   }
 
   function linkHref(link, mobile) {
@@ -1005,6 +1043,7 @@
     }[site] ?? legacyCardSelector;
     return reply('structure', {
       path: maskedPath(path),
+      viewportWidth: document.documentElement.clientWidth,
       legacyCards: document.querySelectorAll(legacyCards).length,
       detailLinks: links.length,
       visibleDetailLinks: links.filter(visible).length,
@@ -1019,6 +1058,7 @@
     report.verificationMarkers = markers.length;
     report.visibleVerificationMarkers = markers.filter(visible).length;
     if (report.verificationTitle || markers.length) return reply('verification');
+    if (sample?.kind === 'page-layout') return setSearchLayout(sample.desktop === true);
     if (sample?.kind === 'yahoo-result-state') return site === 'YAHOO' ? inspectYahooResult(sample) : reply('sample-miss');
     if (sample?.kind === 'yahoo-capture') return site === 'YAHOO' ? readYahoo(sample) : reply('sample-miss');
     if (sample?.kind === 'xianyu-title-lengths') return site === 'XIANYU' ? readXianyu(true) : reply('sample-miss');

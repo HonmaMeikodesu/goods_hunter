@@ -84,6 +84,68 @@ test('verification titles and hidden verification markers still stop extraction'
   assert.equal(marker.payload, undefined);
 });
 
+function layoutDocument() {
+  const original = { name: 'viewport', content: 'width=device-width, initial-scale=1' };
+  const tags = [original];
+  const document = {
+    title: 'Mercari search',
+    readyState: 'complete',
+    markers: [],
+    results: [],
+    head: {
+      appendChild: tag => tags.push(tag),
+      querySelector: selector => tags.find(tag => selector === 'meta[data-goods-hunter-viewport]' && tag.appViewport) ?? null,
+      querySelectorAll: () => tags,
+    },
+    querySelectorAll: selector => selector.startsWith('#challenge-form') ? document.markers : document.results,
+    createElement() {
+      const tag = { setAttribute: name => { tag.appViewport = name === 'data-goods-hunter-viewport'; },
+        remove: () => tags.splice(tags.indexOf(tag), 1) };
+      return tag;
+    },
+  };
+  const href = 'https://jp.mercari.com/search?keyword=sample';
+  const window = {};
+  window.top = window;
+  const apply = (desktop, url = href) => JSON.parse(runInNewContext(`${script.trim()}(150000,${JSON.stringify({
+    url, kind: 'page-layout', desktop,
+  })},'MERCARI')`, { document, window, location: { href }, getComputedStyle: () => ({ visibility: 'visible' }) }));
+  return { document, tags, original, apply };
+}
+
+test('page layout waits for matching rendered results and leaves a same-URL verification page alone', () => {
+  const { document, tags, original, apply } = layoutDocument();
+  document.results = [node('Previous result still in the document')];
+  document.title = 'Just a moment...';
+  assert.equal(apply(true).status, 'verification');
+  document.title = 'Please verify';
+  document.markers = [node('', false)];
+  assert.equal(apply(true).status, 'verification');
+  document.markers = [];
+  document.results = [];
+  assert.equal(apply(true).status, 'layout-waiting');
+  document.results = [node('', false)];
+  assert.equal(apply(true).status, 'layout-waiting');
+  assert.deepEqual(tags, [original]);
+  assert.equal(original.content, 'width=device-width, initial-scale=1');
+});
+
+test('page layout sets and removes only its viewport on matched visible results', () => {
+  const { document, tags, original, apply } = layoutDocument();
+  document.results = [node('Sample product')];
+  assert.equal(apply(true, 'https://jp.mercari.com/search?keyword=other').status, 'sample-page-changed');
+  assert.equal(apply(true).status, 'layout-wide');
+  assert.equal(apply(true).status, 'layout-wide');
+  assert.equal(tags.length, 2);
+  assert.equal(tags[1].name, 'viewport');
+  assert.equal(tags[1].content, 'width=1200');
+  const override = tags[1];
+  assert.equal(apply(false).status, 'layout-standard');
+  assert.deepEqual(tags, [original]);
+  assert.equal(override.content, original.content);
+  assert.equal(original.content, 'width=device-width, initial-scale=1');
+});
+
 test('empty results, hidden cards and excess cards are distinct', () => {
   const empty = extract({ notices: [node('該当件数：０件')] });
   assert.equal(empty.status, 'ready');
@@ -1045,6 +1107,7 @@ function sampleStructure({ href = '/smp/product/detail/X3A.mp4.html?session=priv
   list.querySelectorAll = () => [];
   const document = {
     title, body,
+    documentElement: { clientWidth: 1200 },
     elementFromPoint(x, y) { hitTests.push([x, y]); return hit; },
     querySelectorAll(selector) {
       if (selector.startsWith('#challenge-form')) return marker ? [marker] : [];
@@ -1069,6 +1132,7 @@ test('structural sample uses the selected element, reports counts and masks path
   assert.equal(reply.status, 'structure');
   assert.deepEqual(hitTests, [[168, 140]]);
   assert.equal(reply.payload.path, '/smp/product/detail/{ID}.html');
+  assert.equal(reply.payload.viewportWidth, 1200);
   assert.equal(reply.payload.legacyCards, 0);
   assert.equal(reply.payload.visibleDetailLinks, 24);
   assert.equal(reply.payload.nodes[0].tag, 'a');

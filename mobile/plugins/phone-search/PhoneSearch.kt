@@ -799,6 +799,7 @@ private fun extractionSummary(outcome: String, report: JSONObject?): String = bu
 }
 
 private fun structureSummary(report: JSONObject): String = buildString {
+  report.optInt("viewportWidth").takeIf { it in 1..10000 }?.let { appendLine("网页视口宽度　$it CSS px") }
   val path = report.optString("path").takeIf(structurePath::matches) ?: "未找到同站链接"
   appendLine("详情链接格式　$path")
   appendLine("旧卡片匹配　${report.optInt("legacyCards").coerceAtLeast(0)}")
@@ -903,9 +904,14 @@ class PhoneSearchActivity : Activity() {
   private lateinit var message: TextView
   private lateinit var extract: Button
   private lateinit var searchCheck: Button
+  private lateinit var pageMode: Button
   private lateinit var startURL: String
   private lateinit var site: PhoneSite
   private lateinit var script: String
+  private var desktopMode = true
+  private val pageModeKey get() = "desktop-${site.name}"
+  private var layoutPage: String? = null
+  private var layoutRevision = 0
   private var addressReport: String? = null
   private var latestExtraction: String? = null
   private var structurePage: String? = null
@@ -933,6 +939,7 @@ class PhoneSearchActivity : Activity() {
       return
     }
     site = selectedSite
+    desktopMode = getPreferences(MODE_PRIVATE).getBoolean(pageModeKey, true)
     script = assets.open("search-results.js").bufferedReader().use { it.readText().trim() }
     browser = WebView(this)
     val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -961,6 +968,8 @@ class PhoneSearchActivity : Activity() {
       setOnClickListener { capture() }
     }
     actions.addView(extract)
+    pageMode = Button(this).apply { setOnClickListener { choosePageMode() } }
+    actions.addView(pageMode)
     root.addView(actions)
     message = TextView(this).apply {
       setTextAppearance(android.R.style.TextAppearance_Material_Body1)
@@ -1015,11 +1024,69 @@ class PhoneSearchActivity : Activity() {
       true
     }
     configureBrowser()
+    showPageMode()
     loadSearchPage(taskPageURL())
   }
 
   private fun taskPageURL(): String =
     if (site == PhoneSite.YAHOO) yahooTaskPageTarget(Uri.parse(startURL)) ?: startURL else startURL
+
+  private fun choosePageMode() {
+    AlertDialog.Builder(this)
+      .setTitle("网页显示方式")
+      .setSingleChoiceItems(arrayOf("宽屏布局", "手机版"), if (desktopMode) 0 else 1) { dialog, option ->
+        dialog.dismiss()
+        changePageMode(option == 0)
+      }
+      .setNegativeButton("取消", null)
+      .show()
+  }
+
+  private fun changePageMode(desktop: Boolean) {
+    if (desktop == desktopMode) return
+    layoutRevision++
+    desktopMode = desktop
+    getPreferences(MODE_PRIVATE).edit().putBoolean(pageModeKey, desktop).apply()
+    showPageMode()
+    if (!desktop) setWideViewport(false)
+    updatePageLayout()
+  }
+
+  private fun showPageMode() {
+    pageMode.text = if (desktopMode) "宽屏" else "手机版"
+  }
+
+  private fun setWideViewport(wide: Boolean) {
+    browser.settings.apply {
+      useWideViewPort = wide
+      loadWithOverviewMode = wide
+      builtInZoomControls = wide
+    }
+  }
+
+  private fun resetPageLayout() {
+    layoutRevision++
+    layoutPage = null
+    setWideViewport(false)
+  }
+
+  private fun updatePageLayout(retries: Int = 8) {
+    val page = layoutPage ?: return
+    if (isFinishing || isDestroyed || browser.url != page || loadFailed || yahooProbeOnly || yahooSigningIn) return
+    val revision = ++layoutRevision
+    val desktop = desktopMode
+    val sample = JSONObject().put("kind", "page-layout").put("url", page).put("desktop", desktop)
+    fun stillCurrent() = !isFinishing && !isDestroyed && revision == layoutRevision &&
+      !loadFailed && !yahooProbeOnly && !yahooSigningIn && browser.url == page
+    browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
+      if (!stillCurrent()) return@evaluateJavascript
+      val status = decodeDiagnosticReply(raw)?.optString("status")
+      setWideViewport(desktop && status == "layout-wide")
+      if (desktop && status == "layout-waiting" && retries > 0) {
+        browser.postDelayed({ if (stillCurrent()) updatePageLayout(retries - 1) }, 500)
+      }
+    }
+  }
 
   private fun loadSearchPage(url: String) {
     yahooRedirectTarget = null
@@ -1041,6 +1108,7 @@ class PhoneSearchActivity : Activity() {
       domStorageEnabled = true
       allowFileAccess = false
       allowContentAccess = false
+      displayZoomControls = false
       mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
     }
     browser.webViewClient = object : WebViewClient() {
@@ -1067,6 +1135,7 @@ class PhoneSearchActivity : Activity() {
 
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         navigation++
+        resetPageLayout()
         yahooDocumentRedirect = null
         yahooBlockedNavigation = null
         if (site == PhoneSite.YAHOO && yahooSignInPage(Uri.parse(url), yahooSigningIn)) yahooSigningIn = true
@@ -1118,6 +1187,10 @@ class PhoneSearchActivity : Activity() {
           showPageMismatch(url)
           return
         }
+        if (!yahooProbeOnly) {
+          layoutPage = url
+          if (desktopMode) updatePageLayout()
+        }
         addressReport = searchCheckReport(site, startURL, url)
         searchCheck.visibility = View.VISIBLE
         message.text = if (yahooProbeOnly) {
@@ -1134,7 +1207,7 @@ class PhoneSearchActivity : Activity() {
       override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
         if (!request.isForMainFrame) return
         when (response.statusCode) {
-          401, 403 -> failLoading("若网页要求验证或登录，请完成后点「回到搜索」。")
+          401, 403 -> failLoading("若网页要求验证或登录，请先完成。通过后若未回到结果页，可点「回到搜索」。")
           else -> failLoading()
         }
       }
@@ -1143,6 +1216,7 @@ class PhoneSearchActivity : Activity() {
 
   private fun failLoading(reason: String = "${site.displayName}页面加载失败，可点「回到搜索」重试。") {
     loadFailed = true
+    resetPageLayout()
     if (structurePage != null) {
       stopStructurePicking()
       extract.isEnabled = true
@@ -1434,7 +1508,7 @@ class PhoneSearchActivity : Activity() {
   }
 
   private fun capture() {
-    if (yahooProbeOnly) return
+    if (yahooProbeOnly || loadFailed) return
     latestExtraction = null
     val url = browser.url
     if (url == null || url == "about:blank") {
