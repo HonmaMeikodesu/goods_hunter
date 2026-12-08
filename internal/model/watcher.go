@@ -50,19 +50,33 @@ type Watcher struct {
 }
 
 type Item struct {
-	ID            string
-	Name          string
-	URL           string
-	Image         string
-	Price         string
-	MarketPrice   string
-	Amount        int64
-	BuyNow        *int64
-	BidCount      *int64
-	Status        string
-	PublishedAt   *string
-	ListingUpdate bool `json:",omitempty"`
+	ID                 string
+	Name               string
+	URL                string
+	Image              string
+	Price              string
+	MarketPrice        string
+	Amount             int64
+	BuyNow             *int64
+	BidCount           *int64
+	Status             string
+	PublishedAt        *string
+	ListingUpdate      bool               `json:",omitempty"`
+	PriceChange        bool               `json:",omitempty"`
+	AvailabilityChange AvailabilityChange `json:",omitempty"`
 }
+
+const (
+	ListingOnSale  = "on_sale"
+	ListingSoldOut = "sold_out"
+)
+
+type AvailabilityChange string
+
+const (
+	ListingBecameUnavailable AvailabilityChange = "sold_out"
+	ListingRestocked         AvailabilityChange = "restocked"
+)
 
 func (i Item) SearchPrice(site Site) string {
 	if i.ListingUpdate {
@@ -85,11 +99,13 @@ func (i Item) SearchPrice(site Site) string {
 }
 
 type Snapshot struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Price      string   `json:"price"`
-	Status     string   `json:"status"`
-	Thumbnails []string `json:"thumbnails"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Price      string     `json:"price"`
+	Status     string     `json:"status"`
+	Thumbnails []string   `json:"thumbnails"`
+	CheckedAt  *time.Time `json:"checkedAt,omitempty"`
+	ReadError  string     `json:"readError,omitempty"`
 }
 
 // NewID keeps UUIDs compatible with existing task links and session records.

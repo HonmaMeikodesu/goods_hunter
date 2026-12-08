@@ -77,7 +77,12 @@ func (s *Service) Restore(ctx context.Context) error {
 	for _, w := range watchers {
 		j := &job{key: jobKey{w.Site, w.ID}, slot: make(chan struct{}, 1)}
 		s.jobs[j.key] = j
-		schedule, err := parseSchedule(w.Schedule)
+		var trackPrice bool
+		if w.Site == model.Surveillance {
+			condition, _ := model.ReadCondition(w.Site, w.Condition)
+			trackPrice = condition.TrackPrice
+		}
+		schedule, err := parseSchedule(w.Schedule, trackPrice)
 		if err != nil {
 			s.logger.Warn("Saved watcher has an invalid schedule", "site", w.Site, "id", w.ID)
 			continue
@@ -101,7 +106,7 @@ func (s *Service) Register(ctx context.Context, w model.Watcher) error {
 		return err
 	}
 	w.ID = model.NewID()
-	if w.Site == model.Surveillance {
+	if w.Site == model.Surveillance && !condition.TrackPrice {
 		if err := s.db.CheckDetailDuplicate(ctx, w); err != nil {
 			return err
 		}
@@ -126,6 +131,9 @@ func (s *Service) Register(ctx context.Context, w model.Watcher) error {
 	defer j.mu.Unlock()
 	s.jobs[j.key] = j
 	s.schedule(j, schedule)
+	if condition.TrackPrice {
+		go s.run(s.ctx, j, j.generation)
+	}
 	return nil
 }
 
@@ -143,6 +151,11 @@ func (s *Service) Update(ctx context.Context, w model.Watcher) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return s.updateWatcher(ctx, j, w, schedule)
+}
+
+// updateWatcher runs with the job locked.
+func (s *Service) updateWatcher(ctx context.Context, j *job, w model.Watcher, schedule cron.Schedule) error {
 	if j.deleted {
 		return problem.TaskNotFound
 	}
@@ -204,19 +217,25 @@ func prepare(w *model.Watcher) (cron.Schedule, model.Condition, error) {
 	if !w.Site.Valid() || w.Owner == "" || !validFreeze(w.FreezeStart, w.FreezeEnd) {
 		return nil, model.Condition{}, problem.InvalidRequest
 	}
-	schedule, err := parseSchedule(w.Schedule)
-	if err != nil {
-		return nil, model.Condition{}, problem.InvalidRequest
-	}
 	condition, err := model.ReadCondition(w.Site, w.Condition)
 	if err != nil || (w.Site == model.Surveillance && len(condition.Schema) > 255) {
 		return nil, model.Condition{}, problem.InvalidRequest
+	}
+	schedule, err := parseSchedule(w.Schedule, condition.TrackPrice)
+	if err != nil {
+		return nil, model.Condition{}, err
 	}
 	w.Condition = condition.Schema
 	return schedule, condition, nil
 }
 
-func parseSchedule(spec string) (cron.Schedule, error) {
+func parseSchedule(spec string, trackPrice bool) (cron.Schedule, error) {
+	if trackPrice && strings.HasPrefix(spec, priceIntervalPrefix) {
+		if delay := priceTrackDelay(spec); delay > 0 {
+			return cron.Every(delay), nil
+		}
+		return nil, problem.PriceTrackInterval
+	}
 	fields := strings.Fields(spec)
 	if len(spec) > 255 || len(fields) != 5 || strings.ContainsAny(spec, "?@") {
 		return nil, problem.InvalidRequest
@@ -330,9 +349,9 @@ func (s *Service) surveil(ctx context.Context, j *job, generation uint64, w mode
 		s.logWatcherError(j, err)
 		return
 	}
-	next, err := s.collector.Snapshot(ctx, condition)
-	if err != nil {
-		s.logWatcherError(j, err)
+	next, fetchErr := s.collector.Snapshot(ctx, condition)
+	if fetchErr != nil && (!condition.TrackPrice || ctx.Err() != nil) {
+		s.logWatcherError(j, fetchErr)
 		return
 	}
 	j.mu.Lock()
@@ -340,7 +359,12 @@ func (s *Service) surveil(ctx context.Context, j *job, generation uint64, w mode
 	if j.deleted || generation != j.generation {
 		return
 	}
-	if err := s.deliverSnapshot(ctx, j, w, condition, next); err != nil {
+	if condition.TrackPrice {
+		err = s.deliverTrackedSnapshot(ctx, w, condition, next, fetchErr)
+	} else {
+		err = s.deliverSnapshot(ctx, j, w, condition, next)
+	}
+	if err != nil {
 		s.logWatcherError(j, err)
 	}
 }
@@ -385,9 +409,14 @@ func (s *Service) deliverSnapshot(ctx context.Context, j *job, w model.Watcher, 
 }
 
 func (s *Service) deliverPassiveSnapshot(ctx context.Context, w model.Watcher, condition model.Condition, previous, next model.Snapshot) error {
-	site := map[string]model.Site{
-		"mercari": model.Mercari, "yahoo": model.Yahoo, "surugaya": model.Surugaya, "mandarake": model.Mandarake,
-	}[condition.DetailSite]
+	item := listingUpdate(condition, next)
+	if previous.Price != "" && next.Price != "" && previous.Price != next.Price {
+		item.Price = previous.Price + " → " + next.Price
+	}
+	return s.db.AcceptSnapshotUpdate(ctx, w, next, market.DetailMarket(condition.DetailSite), item, next.Status == "sold_out")
+}
+
+func listingUpdate(condition model.Condition, next model.Snapshot) model.Item {
 	item := model.Item{
 		ID: model.NewID(), Name: next.Name, URL: market.DetailURL(condition.DetailSite, next.ID),
 		Price: next.Price, Status: next.Status, ListingUpdate: true,
@@ -395,10 +424,7 @@ func (s *Service) deliverPassiveSnapshot(ctx context.Context, w model.Watcher, c
 	if len(next.Thumbnails) > 0 {
 		item.Image = next.Thumbnails[0]
 	}
-	if previous.Price != "" && next.Price != "" && previous.Price != next.Price {
-		item.Price = previous.Price + " → " + next.Price
-	}
-	return s.db.AcceptPassiveSnapshot(ctx, w, next, site, item)
+	return item
 }
 
 func (s *Service) logWatcherError(j *job, err error) {

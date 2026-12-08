@@ -29,6 +29,7 @@ type Condition struct {
 	NotifyExisting bool
 	DetailSite     string
 	GoodID         string
+	TrackPrice     bool
 	Schema         string
 }
 
@@ -92,18 +93,34 @@ func ReadCondition(site Site, raw string) (Condition, error) {
 	return c, nil
 }
 
+type detailCondition struct {
+	Type       string `json:"type"`
+	GoodID     string `json:"goodId"`
+	TrackPrice bool   `json:"trackPrice,omitempty"`
+}
+
+func (c Condition) DetailSchema(trackPrice bool) string {
+	schema, _ := json.Marshal(detailCondition{Type: c.DetailSite, GoodID: c.GoodID, TrackPrice: trackPrice})
+	return string(schema)
+}
+
 func readDetailCondition(raw []byte) (Condition, error) {
-	var detail struct {
-		Type   string `json:"type"`
-		GoodID string `json:"goodId"`
-	}
-	if json.Unmarshal(raw, &detail) != nil || !detailID.MatchString(detail.GoodID) {
+	var detail detailCondition
+	if json.Unmarshal(raw, &detail) != nil {
 		return Condition{}, ErrCondition
 	}
-	switch detail.Type {
+	return NewDetailCondition(detail.Type, detail.GoodID, detail.TrackPrice)
+}
+
+func NewDetailCondition(site, id string, trackPrice bool) (Condition, error) {
+	if !detailID.MatchString(id) {
+		return Condition{}, ErrCondition
+	}
+	switch site {
 	case "mercari", "yahoo", "surugaya", "mandarake":
-		schema, _ := json.Marshal(detail)
-		return Condition{DetailSite: detail.Type, GoodID: detail.GoodID, Schema: string(schema)}, nil
+		condition := Condition{DetailSite: site, GoodID: id, TrackPrice: trackPrice}
+		condition.Schema = condition.DetailSchema(trackPrice)
+		return condition, nil
 	default:
 		return Condition{}, ErrCondition
 	}

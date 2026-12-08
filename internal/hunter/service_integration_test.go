@@ -3,6 +3,7 @@ package hunter
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -23,16 +24,20 @@ import (
 )
 
 type fixtureCollector struct {
-	search    func(model.Site, model.Condition) ([]model.Item, error)
-	snapshot  model.Snapshot
-	heartbeat string
+	search        func(model.Site, model.Condition) ([]model.Item, error)
+	snapshot      model.Snapshot
+	fetchSnapshot func(context.Context, model.Condition) (model.Snapshot, error)
+	heartbeat     string
 }
 
 func (f *fixtureCollector) Search(_ context.Context, site model.Site, c model.Condition) ([]model.Item, error) {
 	return f.search(site, c)
 }
 
-func (f *fixtureCollector) Snapshot(context.Context, model.Condition) (model.Snapshot, error) {
+func (f *fixtureCollector) Snapshot(ctx context.Context, condition model.Condition) (model.Snapshot, error) {
+	if f.fetchSnapshot != nil {
+		return f.fetchSnapshot(ctx, condition)
+	}
 	return f.snapshot, nil
 }
 
@@ -286,6 +291,222 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	checkYahooAlert(t, s, collector, sender)
 	checkYesterdayScans(t, s, raw)
 	checkActiveSearch(t, s, collector, sender, owner, mercariID, cursor)
+	checkPriceTracking(t, s, raw, collector, sender, owner)
+	checkStockTracking(t, s, collector, owner)
+}
+
+func checkPriceTracking(t *testing.T, s *Service, raw *sql.DB, collector *fixtureCollector, sender *fixtureSender, owner string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := s.SetActiveMode(ctx, owner, true); err != nil {
+		t.Fatal(err)
+	}
+	start, end := "00:30", "08:00"
+	legacy := model.Watcher{Site: model.Surveillance, Owner: owner, Schedule: "0 * * * *",
+		Condition: `{"type":"yahoo","goodId":"a987654321"}`, FreezeStart: &start, FreezeEnd: &end}
+	collector.snapshot = model.Snapshot{ID: "a987654321", Name: "Auction fixture", Price: "¥900", Status: "on_sale"}
+	if err := s.Register(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.db.DetailWatcherID(ctx, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, "UPDATE surveillance_record SET searchConditionSchema=? WHERE hunterInstanceId=? AND userEmail=?",
+		`{ "goodId":"a987654321", "type":"yahoo" }`, id, owner); err != nil {
+		t.Fatal(err)
+	}
+	j := s.findJob(jobKey{model.Surveillance, id})
+	initial, err := s.db.DiscoveryUpdate(ctx, owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbox := len(sender.outbox)
+
+	type quote struct {
+		price string
+		err   error
+	}
+	quotes := make(chan quote, 1)
+	collector.fetchSnapshot = func(ctx context.Context, _ model.Condition) (model.Snapshot, error) {
+		select {
+		case q := <-quotes:
+			return model.Snapshot{ID: "a987654321", Name: "Auction fixture", Price: q.price, Status: "on_sale"}, q.err
+		case <-ctx.Done():
+			return model.Snapshot{}, ctx.Err()
+		}
+	}
+	const link = "https://page.auctions.yahoo.co.jp/jp/auction/a987654321"
+	quotes <- quote{price: "¥1000"}
+	if err := s.TrackPrice(ctx, owner, link, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tracked, err := s.db.Watcher(ctx, model.Surveillance, id)
+		var snapshot model.Snapshot
+		if err == nil && tracked.Snapshot != nil && json.Unmarshal([]byte(*tracked.Snapshot), &snapshot) == nil &&
+			snapshot.Price == "¥1000" && len(j.slot) == 0 {
+			if tracked.Schedule != "*/2 * * * *" || tracked.FreezeStart != nil || tracked.FreezeEnd != nil {
+				t.Fatalf("the existing watch did not switch to App tracking: %+v", tracked)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no first quote on the existing watch: %+v (%v)", tracked, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cursor := expectAlerts(t, s.db, owner, initial.Cursor, 0)
+	if cursor != initial.Cursor {
+		t.Fatal("reading the new baseline produced a discovery")
+	}
+	if err := s.TrackPrice(ctx, owner, link+"?ref=test", nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.db.Watcher(ctx, model.Surveillance, id)
+	if err != nil || before.Snapshot == nil {
+		t.Fatalf("no price baseline before interval edit: %+v (%v)", before, err)
+	}
+	if err := s.SetPriceTrackInterval(ctx, "another@example.invalid", id, 7); !errors.Is(err, problem.TaskPermission) {
+		t.Fatalf("another account changed the interval: %v", err)
+	}
+	if err := s.SetPriceTrackInterval(ctx, owner, id, 7); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.db.Watcher(ctx, model.Surveillance, id)
+	if err != nil || after.Schedule != "@every 7m" || after.Snapshot == nil || *after.Snapshot != *before.Snapshot {
+		t.Fatalf("interval edit lost the price baseline or interval: %+v (%v)", after, err)
+	}
+	restored := New(ctx, s.cfg, s.db, s.cache, collector, sender, s.logger)
+	if err := restored.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reloadedJob := restored.findJob(j.key)
+	nearHour := time.Date(2026, 12, 8, 18, 57, 0, 0, s.cfg.Location)
+	if reloadedJob == nil || reloadedJob.entry == 0 ||
+		!restored.cron.Entry(reloadedJob.entry).Schedule.Next(nearHour).Equal(nearHour.Add(7*time.Minute)) {
+		t.Fatal("the seven-minute interval was not restored across the hour")
+	}
+	for _, q := range []quote{{price: "¥1000"}, {err: market.FetchTimeout}, {price: "¥1000"}} {
+		quotes <- q
+		s.run(ctx, j, j.generation)
+		if expectAlerts(t, s.db, owner, cursor, 0) != cursor {
+			t.Fatal("an unchanged or unreadable price produced a discovery")
+		}
+	}
+	quotes <- quote{price: "¥1200"}
+	s.run(ctx, j, j.generation)
+	update, err := s.db.DiscoveryUpdate(ctx, owner, &cursor)
+	if err != nil || update.Alerts != 1 || update.TrackingChange == nil || update.TrackingChange.Site != model.Yahoo ||
+		update.TrackingChange.Name != "Auction fixture" || update.TrackingChange.Price != "¥1000 → ¥1200" {
+		t.Fatalf("active mode auction update = %+v (%v)", update, err)
+	}
+	if err := s.SetActiveMode(ctx, owner, false); err != nil {
+		t.Fatal(err)
+	}
+	quotes <- quote{price: "¥800"}
+	s.run(ctx, j, j.generation)
+	expectAlerts(t, s.db, owner, update.Cursor, 1)
+	if len(sender.outbox) != outbox {
+		t.Fatal("App price tracking sent mail")
+	}
+}
+
+func checkStockTracking(t *testing.T, s *Service, collector *fixtureCollector, owner string) {
+	t.Helper()
+	ctx := t.Context()
+	const itemID = "871143009"
+	const link = "https://www.suruga-ya.jp/product/detail/" + itemID
+	type reading struct {
+		status, price string
+		err           error
+	}
+	readings := make(chan reading, 1)
+	collector.fetchSnapshot = func(ctx context.Context, condition model.Condition) (model.Snapshot, error) {
+		select {
+		case observation := <-readings:
+			return model.Snapshot{ID: condition.GoodID, Name: "Surugaya fixture", Price: observation.price,
+				Status: observation.status}, observation.err
+		case <-ctx.Done():
+			return model.Snapshot{}, ctx.Err()
+		}
+	}
+	before, err := s.db.DiscoveryUpdate(ctx, owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readings <- reading{status: model.ListingSoldOut}
+	if err := s.TrackPrice(ctx, owner, link, nil); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.db.DetailWatcherID(ctx, model.Watcher{Owner: owner,
+		Condition: `{"type":"surugaya","goodId":"871143009"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := s.findJob(jobKey{model.Surveillance, id})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		w, err := s.db.Watcher(ctx, model.Surveillance, id)
+		var snapshot model.Snapshot
+		if err == nil && w.Snapshot != nil && json.Unmarshal([]byte(*w.Snapshot), &snapshot) == nil &&
+			snapshot.Status == model.ListingSoldOut && len(j.slot) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no sold-out baseline: %+v (%v)", w, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cursor := before.Cursor
+	if expectAlerts(t, s.db, owner, cursor, 0) != cursor {
+		t.Fatal("an initially sold-out listing sent a notification")
+	}
+	for _, step := range []struct {
+		next   reading
+		change model.AvailabilityChange
+		price  string
+	}{
+		{next: reading{err: market.FetchTimeout}},
+		{next: reading{status: model.ListingSoldOut}},
+		{reading{status: model.ListingOnSale}, model.ListingRestocked, ""},
+		{next: reading{status: model.ListingOnSale, price: "¥7200"}},
+		{reading{status: model.ListingSoldOut}, model.ListingBecameUnavailable, ""},
+		{next: reading{status: model.ListingSoldOut}},
+		{reading{status: model.ListingOnSale, price: "¥7200"}, model.ListingRestocked, "¥7200"},
+		{reading{status: model.ListingSoldOut}, model.ListingBecameUnavailable, ""},
+		{reading{status: model.ListingOnSale, price: "¥6500"}, model.ListingRestocked, "¥7200 → ¥6500"},
+	} {
+		readings <- step.next
+		s.run(ctx, j, j.generation)
+		if step.change == "" {
+			if expectAlerts(t, s.db, owner, cursor, 0) != cursor {
+				t.Fatal("a repeated or unreadable inventory state generated a discovery")
+			}
+			continue
+		}
+		update, err := s.db.DiscoveryUpdate(ctx, owner, &cursor)
+		if err != nil || update.Alerts != 1 || update.Cursor <= cursor || update.TrackingChange == nil ||
+			update.TrackingChange.Site != model.Surugaya || update.TrackingChange.AvailabilityChange != step.change ||
+			update.TrackingChange.Price != step.price {
+			t.Fatalf("stock update after %+v = %+v (%v)", step, update, err)
+		}
+		cursor = update.Cursor
+	}
+	batch, err := s.db.DiscoveryUpdate(ctx, owner, &before.Cursor)
+	if err != nil || batch.Alerts != 5 || batch.Cursor != cursor || batch.TrackingChange == nil ||
+		batch.TrackingChange.AvailabilityChange != model.ListingRestocked {
+		t.Fatalf("reconnect lost a status transition or its preview: %+v (%v)", batch, err)
+	}
+	products, err := s.ActiveProducts(ctx, owner)
+	if err != nil || len(products) == 0 || !products[0].Item.PriceChange ||
+		products[0].Item.AvailabilityChange != model.ListingRestocked || products[0].Item.URL != link {
+		t.Fatalf("the restock and new price did not produce one product update: %+v (%v)", products, err)
+	}
+	if _, err := s.db.Watcher(ctx, model.Surveillance, id); err != nil {
+		t.Fatalf("availability changes removed the watch: %v", err)
+	}
 }
 
 func expectAlerts(t *testing.T, db *store.Store, owner string, after uint64, want int) uint64 {

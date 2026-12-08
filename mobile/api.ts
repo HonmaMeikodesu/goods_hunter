@@ -31,6 +31,7 @@ export type SearchTask = {
   id: string;
   keyword: string;
   yesterdaySuccessRate?: number | null;
+  lastPhoneSearchAt?: string;
   searchUrl?: string;
   adultMode?: boolean;
   adultOnly?: boolean;
@@ -42,6 +43,7 @@ export type SiteTasks = {
   site: Site;
   adultModeSupported: boolean;
   yesterdaySuccessRate?: number | null;
+  lastPhoneSearchAt?: string;
   tasks: SearchTask[];
 };
 
@@ -54,6 +56,22 @@ export type Product = {
   image: string;
   sold: boolean;
   foundAt: string;
+  trackable?: boolean;
+  priceChange?: boolean;
+  availabilityChange?: 'sold_out' | 'restocked';
+};
+
+export type PriceTrack = {
+  id: string;
+  site: Site;
+  url: string;
+  name: string;
+  price: string;
+  status: string;
+  appAlerts: boolean;
+  intervalMinutes?: number;
+  checkedAt?: string;
+  readError?: string;
 };
 
 const sessions = createSessionStorage(SecureStore);
@@ -153,11 +171,14 @@ async function requestResponse<T>(session: Session, route: string, body?: object
   if (reply.code === '030301') throw new Error('邮箱或密码错误。');
   if (reply.code === '040002') throw new Error('请先开启主动模式。');
   if (reply.code === '040003') throw new Error('连接验证失败，请核对连接码和服务地址。');
+  if (reply.code === '040005') throw new Error('请粘贴支持站点的 HTTPS 商品详情链接。');
+  if (reply.code === '040006') throw new Error('请输入有效的整数分钟数，最短 1 分钟。');
   if (reply.code === '040004') {
     const detail = route === 'phone-search' && typeof reply.msg === 'string' ? reply.msg.trim() : '';
     throw new Error(detail || '手机搜索结果与当前任务的条件不匹配，请下拉刷新后重试。');
   }
   if (route === 'phone-search' && ['030502', '030503'].includes(reply.code)) throw new Error('该定时任务已不可用，请下拉刷新。');
+  if (route.startsWith('price-tracks') && ['030502', '030503'].includes(reply.code)) throw new Error('这条追踪已不可用，请刷新列表。');
   if (!response.ok || reply.code !== '200') throw new Error('操作失败，请稍后重试。');
   return { response, reply };
 }

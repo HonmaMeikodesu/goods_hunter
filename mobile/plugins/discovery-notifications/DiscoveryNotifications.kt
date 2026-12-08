@@ -184,7 +184,18 @@ class DiscoveryNotificationService : Service() {
       .setContentIntent(pending).setVisibility(Notification.VISIBILITY_PRIVATE)
   }
 
-  private data class Update(val cursor: String, val alerts: Int)
+  private data class TrackingChange(val site: String, val name: String, val price: String, val availabilityChange: String) {
+    fun label() = when (availabilityChange) {
+      "restocked" -> if (site == "Yahoo") "恢复竞拍" else "补货"
+      "sold_out" -> when (site) {
+        "Surugaya" -> "缺货"
+        "Yahoo" -> "竞拍结束"
+        else -> "售出"
+      }
+      else -> "价格变动"
+    }
+  }
+  private data class Update(val cursor: String, val alerts: Int, val trackingChange: TrackingChange?)
   private class ExpiredSession : IOException()
 
   private inner class DiscoveryReceiver(val session: DiscoverySession) : Runnable {
@@ -217,9 +228,16 @@ class DiscoveryNotificationService : Service() {
           if (update.cursor != cursor) {
             val saved = DiscoverySessionStore.advance(context, session, update.cursor) {
               if (cursor != null && update.alerts > 0) {
-                val alert = notification(ALERT_CHANNEL, "谷子猎手 · 商品动态", "收到 ${update.alerts} 条商品动态，点此查看。")
-                  .setAutoCancel(true).setOnlyAlertOnce(true).build()
-                manager(context).notify("discovery-${update.cursor}", PRODUCT_NOTIFICATION, alert)
+                val change = update.trackingChange
+                val title = "谷子猎手 · ${change?.label() ?: "商品动态"}"
+                val body = change?.let {
+                  listOfNotNull(it.name, it.price.takeIf(String::isNotBlank),
+                    "另有 ${update.alerts - 1} 条动态".takeIf { update.alerts > 1 }).joinToString("\n")
+                }
+                  ?: "收到 ${update.alerts} 条商品动态，点此查看。"
+                val alert = notification(ALERT_CHANNEL, title, body).setAutoCancel(true).setOnlyAlertOnce(true)
+                if (change != null) alert.setStyle(Notification.BigTextStyle().bigText(body))
+                manager(context).notify("discovery-${update.cursor}", PRODUCT_NOTIFICATION, alert.build())
               }
             }
             if (!saved) return
@@ -259,7 +277,15 @@ class DiscoveryNotificationService : Service() {
         val data = reply.getJSONObject("data")
         val next = data.getString("cursor")
         check(next.matches(Regex("[0-9]{1,20}")))
-        return Update(next, data.getInt("alerts"))
+        val trackingChange = data.optJSONObject("trackingChange")?.let {
+          val name = it.optString("name").take(200)
+          val price = it.optString("price").take(120)
+          val availability = it.optString("availabilityChange")
+          if (name.isNotBlank() && (price.isNotBlank() || availability in setOf("restocked", "sold_out"))) {
+            TrackingChange(it.optString("site"), name, price, availability)
+          } else null
+        }
+        return Update(next, data.getInt("alerts"), trackingChange)
       } finally {
         request.disconnect()
         connection = null

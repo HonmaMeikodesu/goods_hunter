@@ -15,7 +15,7 @@ func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.
 	return s.acceptSearch(ctx, w, search, items, manual, false)
 }
 
-// AcceptPhoneResults records a single page without completing the scheduled baseline.
+// AcceptPhoneResults records a single page and its completion time without completing the scheduled baseline.
 func (s *Store) AcceptPhoneResults(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item) (int, error) {
 	return s.acceptSearch(ctx, w, search, items, false, true)
 }
@@ -25,13 +25,16 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 	var saved int
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		current, err := lockWatcher(ctx, tx, w.Site, w.ID)
-		if errors.Is(err, problem.TaskNotFound) {
+		if errors.Is(err, problem.TaskNotFound) && !phone {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
 		if current.Owner != w.Owner || current.Condition != w.Condition {
+			if phone {
+				return problem.PhoneSearchMismatch
+			}
 			return nil
 		}
 		if phone {
@@ -41,6 +44,9 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 			}
 			if !active {
 				return problem.ActiveModeOff
+			}
+			if len(items) == 0 {
+				return rememberPhoneSearch(ctx, tx, w)
 			}
 		}
 		seen, err := existingIDs(ctx, tx, table, w.ID, items)
@@ -58,22 +64,30 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 				}
 			}
 		}
-		if err != nil || len(pending) == 0 {
-			return err
-		}
-		var notify bool
-		if !manual && !phone {
-			active, err := activeMode(ctx, tx, w.Owner)
-			if err != nil {
-				return err
-			}
-			notify = !active
-		}
-		saved, err = saveActiveProducts(ctx, tx, w.Owner, w.Site, pending, notify)
 		if err != nil {
 			return err
 		}
-		return resolveSearchItems(ctx, tx, w, pending)
+		if len(pending) > 0 {
+			var notify bool
+			if !manual && !phone {
+				active, err := activeMode(ctx, tx, w.Owner)
+				if err != nil {
+					return err
+				}
+				notify = !active
+			}
+			saved, err = saveActiveProducts(ctx, tx, w.Owner, w.Site, pending, notify)
+			if err != nil {
+				return err
+			}
+			if err := resolveSearchItems(ctx, tx, w, pending); err != nil {
+				return err
+			}
+		}
+		if phone {
+			return rememberPhoneSearch(ctx, tx, w)
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err

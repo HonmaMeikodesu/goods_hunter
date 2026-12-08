@@ -143,17 +143,38 @@ func (s *Store) CheckDetailDuplicate(ctx context.Context, w model.Watcher) error
 func checkDetailDuplicate(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, w model.Watcher) error {
-	var duplicate string
-	err := db.QueryRowContext(ctx, "SELECT hunterInstanceId FROM surveillance_record"+
-		" WHERE userEmail=? AND searchConditionSchema=? AND hunterInstanceId<>? LIMIT 1",
-		w.Owner, w.Condition, w.ID).Scan(&duplicate)
-	if errors.Is(err, sql.ErrNoRows) {
+	_, err := detailWatcherID(ctx, db, w)
+	if errors.Is(err, problem.TaskNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	return problem.DuplicateTask
+}
+
+func (s *Store) DetailWatcherID(ctx context.Context, w model.Watcher) (string, error) {
+	return detailWatcherID(ctx, s.db, w)
+}
+
+func detailWatcherID(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, w model.Watcher) (string, error) {
+	target, err := model.ReadCondition(model.Surveillance, w.Condition)
+	if err != nil {
+		return "", problem.InvalidRequest
+	}
+	var id string
+	const schema = "CASE WHEN JSON_VALID(searchConditionSchema) THEN searchConditionSchema ELSE '{}' END"
+	err = db.QueryRowContext(ctx, "SELECT hunterInstanceId FROM surveillance_record"+
+		" WHERE userEmail=? AND hunterInstanceId<>?"+
+		" AND BINARY JSON_UNQUOTE(JSON_EXTRACT("+schema+",'$.type'))=?"+
+		" AND BINARY JSON_UNQUOTE(JSON_EXTRACT("+schema+",'$.goodId'))=? LIMIT 1",
+		w.Owner, w.ID, target.DetailSite, target.GoodID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = problem.TaskNotFound
+	}
+	return id, err
 }
 
 func (s *Store) UpdateWatcher(ctx context.Context, w model.Watcher) error {
@@ -175,7 +196,7 @@ func (s *Store) UpdateWatcher(ctx context.Context, w model.Watcher) error {
 		after, _ := model.ReadCondition(w.Site, w.Condition)
 		set := "schedule=?,searchConditionSchema=?"
 		args := []any{w.Schedule, w.Condition}
-		if t.baseline || w.FreezeStart != nil {
+		if t.baseline || w.FreezeStart != nil || after.TrackPrice {
 			set += ",freezingStart=?,freezingEnd=?"
 			args = append(args, w.FreezeStart, w.FreezeEnd)
 		}
@@ -217,6 +238,10 @@ func deleteWatcher(ctx context.Context, tx *sql.Tx, site model.Site, id, owner s
 		return problem.TaskPermission
 	}
 	_, err = tx.ExecContext(ctx, "DELETE FROM "+tables[site].watchers+" WHERE hunterInstanceId=? AND userEmail=?", id, owner)
+	if err != nil || site == model.Surveillance {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM last_phone_search WHERE userEmail=? AND site=? AND watcherId=?", owner, site, id)
 	return err
 }
 

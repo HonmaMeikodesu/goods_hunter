@@ -217,6 +217,25 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	if initialDiscoveries.Header().Get("Cache-Control") != "no-store" || !strings.Contains(initialDiscoveries.Body.String(), `"cursor":"0","alerts":0`) {
 		t.Fatalf("unexpected first discovery cursor: %s", initialDiscoveries.Body)
 	}
+	call("GET", mobile+"price-tracks", "", "", nil, 401, "010102")
+	call("POST", mobile+"price-tracks", "application/json", `{"url":"https://example.invalid/item/m123"}`, nil, 400, "040005", token)
+	call("POST", mobile+"price-tracks", "application/json", `{"url":"https://jp.mercari.com/item/m123","intervalMinutes":3}`, nil, 200, "200", token)
+	call("POST", mobile+"price-tracks", "application/json", `{"url":"https://jp.mercari.com/item/m123?ref=app"}`, nil, 200, "200", token)
+	trackList := call("GET", mobile+"price-tracks", "", "", nil, 200, "200", token)
+	var tracks struct{ Data []mobilePriceTrack }
+	if json.Unmarshal(trackList.Body.Bytes(), &tracks) != nil || len(tracks.Data) != 1 ||
+		tracks.Data[0].Site != model.Mercari || !tracks.Data[0].AppAlerts || tracks.Data[0].IntervalMinutes != 3 {
+		t.Fatalf("unexpected App price tracking list: %s", trackList.Body)
+	}
+	editBody, _ := json.Marshal(map[string]any{"id": tracks.Data[0].ID, "intervalMinutes": 7})
+	call("POST", mobile+"price-tracks/interval", "application/json", `{"intervalMinutes":0}`, nil, 400, "040006", token)
+	call("POST", mobile+"price-tracks/interval", "application/json", string(editBody), nil, 200, "200", token)
+	edited := call("GET", mobile+"price-tracks", "", "", nil, 200, "200", token)
+	if !strings.Contains(edited.Body.String(), `"intervalMinutes":7`) {
+		t.Fatalf("price tracking list did not show the edited interval: %s", edited.Body)
+	}
+	removeBody, _ := json.Marshal(map[string]string{"id": tracks.Data[0].ID})
+	call("POST", mobile+"price-tracks/remove", "application/json", string(removeBody), nil, 200, "200", token)
 	assertPersistent := func() {
 		t.Helper()
 		if ttl, err := cache.TTL(t.Context(), sessionKey).Result(); err != nil || ttl != -1 {
@@ -291,11 +310,16 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	if err := db.RecordScan(t.Context(), otherTask, string(market.FailureOf(nil)), yesterday); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := raw.ExecContext(t.Context(), "INSERT INTO last_phone_search(userEmail,site,watcherId,completedAt)"+
+		" VALUES (?,?,?,DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 7 DAY))", newEmail, otherTask.Site, otherTask.ID); err != nil {
+		t.Fatal(err)
+	}
 	stats := call("GET", mobile+"tasks", "", "", nil, 200, "200", token)
 	var withRates struct{ Data []mobileSiteTasks }
 	if err := json.Unmarshal(stats.Body.Bytes(), &withRates); err != nil || len(withRates.Data) != 2 ||
 		withRates.Data[0].YesterdaySuccessRate == nil || *withRates.Data[0].YesterdaySuccessRate != 50 ||
-		len(withRates.Data[0].Tasks) != 4 || withRates.Data[1].YesterdaySuccessRate != nil {
+		len(withRates.Data[0].Tasks) != 4 || withRates.Data[1].YesterdaySuccessRate != nil ||
+		withRates.Data[0].LastPhoneSearchAt != nil || withRates.Data[1].LastPhoneSearchAt != nil {
 		t.Fatalf("unexpected site success rates: %s", stats.Body)
 	}
 	for _, task := range withRates.Data[0].Tasks {
@@ -347,7 +371,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 			t.Fatal("an opted-in client must be able to open Yahoo auctions")
 		}
 	}
-	var phoneTask mobileSearchTask
+	var phoneTask, emptyPhoneTask mobileSearchTask
 	for _, task := range groups.Data[1].Tasks {
 		adult := task.Keyword == "限定 版"
 		link, err := url.Parse(task.SearchURL)
@@ -358,6 +382,8 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		}
 		if adult {
 			phoneTask = task
+		} else {
+			emptyPhoneTask = task
 		}
 	}
 	phoneBody := func(pageURL, href string) string {
@@ -388,11 +414,53 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	call("POST", mobile+"phone-search", "application/json", phoneBody(phoneTask.SearchURL, "https://example.invalid"+productPath), nil, 400, "040004", token)
 	call("POST", mobile+"mode", "application/json", `{"active":false}`, nil, 200, "200", token)
 	call("POST", mobile+"phone-search", "application/json", phoneImport, nil, 400, "040002", token)
+	if last, err := db.LastPhoneSearches(t.Context(), legacyEmail); err != nil || len(last) != 0 {
+		t.Fatalf("failed phone execution recorded a completion: %+v (%v)", last, err)
+	}
 	call("POST", mobile+"mode", "application/json", `{"active":true}`, nil, 200, "200", token)
-	for range 2 {
+	emptyBody, _ := json.Marshal(map[string]any{"taskId": emptyPhoneTask.ID, "pageUrl": emptyPhoneTask.SearchURL, "items": []market.PhoneSearchItem{}})
+	emptyResults := call("POST", mobile+"phone-search", "application/json", string(emptyBody), nil, 200, "200", token)
+	if !strings.Contains(emptyResults.Body.String(), `"found":0`) {
+		t.Fatalf("unexpected empty phone search response: %s", emptyResults.Body)
+	}
+	changeCompletedTime := func(id, at string) {
+		t.Helper()
+		result, err := raw.ExecContext(t.Context(), "UPDATE last_phone_search SET completedAt=? WHERE userEmail=? AND site=? AND watcherId=?",
+			at, legacyEmail, model.Surugaya, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+			t.Fatalf("expected one recorded phone execution, got %d (%v)", rows, err)
+		}
+	}
+	changeCompletedTime(emptyPhoneTask.ID, "2000-01-01 10:00:00")
+	for attempt := range 2 {
 		out := call("POST", mobile+"phone-search", "application/json", phoneImport, nil, 200, "200", token)
 		if !strings.Contains(out.Body.String(), `"found":1`) {
 			t.Fatalf("unexpected phone search response: %s", out.Body)
+		}
+		if attempt == 0 {
+			changeCompletedTime(phoneTask.ID, "2001-01-01 10:00:00")
+		}
+	}
+	refreshedTasks := call("GET", mobile+"tasks", "", "", nil, 200, "200", token)
+	var withPhoneTimes struct{ Data []mobileSiteTasks }
+	if err := json.Unmarshal(refreshedTasks.Body.Bytes(), &withPhoneTimes); err != nil || len(withPhoneTimes.Data) != 2 ||
+		withPhoneTimes.Data[0].LastPhoneSearchAt != nil || withPhoneTimes.Data[1].LastPhoneSearchAt == nil {
+		t.Fatalf("unexpected phone search metadata: %s (%v)", refreshedTasks.Body, err)
+	}
+	for _, task := range withPhoneTimes.Data[1].Tasks {
+		completedAt := task.LastPhoneSearchAt
+		if completedAt == nil {
+			t.Fatalf("successful Surugaya execution has no completion time: %+v", task)
+		}
+		if task.ID == phoneTask.ID && (!completedAt.After(now.Add(-time.Minute)) ||
+			!completedAt.Equal(*withPhoneTimes.Data[1].LastPhoneSearchAt)) {
+			t.Fatalf("expected the latest phone search after a repeated extraction: %s", refreshedTasks.Body)
+		}
+		if task.ID == emptyPhoneTask.ID && !completedAt.Equal(time.Date(2000, time.January, 1, 10, 0, 0, 0, loc)) {
+			t.Fatalf("empty search's task time was not kept separately: %s", refreshedTasks.Body)
 		}
 	}
 	discoveries := call("GET", mobile+"products", "", "", nil, 200, "200", token)

@@ -27,6 +27,10 @@ func (s *server) registerMobileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/mobile/products", s.mobileHTTPS(s.withMobileLogin(s.mobileProducts)))
 	mux.HandleFunc("GET /api/mobile/discoveries", s.mobileHTTPS(s.withMobileLogin(s.mobileDiscoveries)))
 	mux.HandleFunc("POST /api/mobile/viewed", s.mobileHTTPS(s.withMobileLogin(s.mobileViewed)))
+	mux.HandleFunc("GET /api/mobile/price-tracks", s.mobileHTTPS(s.withMobileLogin(s.mobilePriceTracks)))
+	mux.HandleFunc("POST /api/mobile/price-tracks", s.mobileHTTPS(s.withMobileLogin(s.mobileAddPriceTrack)))
+	mux.HandleFunc("POST /api/mobile/price-tracks/interval", s.mobileHTTPS(s.withMobileLogin(s.mobilePriceTrackInterval)))
+	mux.HandleFunc("POST /api/mobile/price-tracks/remove", s.mobileHTTPS(s.withMobileLogin(s.mobileRemovePriceTrack)))
 }
 
 func (s *server) mobileHTTPS(next http.HandlerFunc) http.HandlerFunc {
@@ -123,25 +127,31 @@ func (s *server) mobileDiscoveries(r *http.Request, owner string) (any, error) {
 }
 
 type mobileSearchTask struct {
-	ID                    string   `json:"id"`
-	Keyword               string   `json:"keyword"`
-	YesterdaySuccessRate  *float64 `json:"yesterdaySuccessRate"`
-	SearchURL             string   `json:"searchUrl,omitempty"`
-	AdultMode             bool     `json:"adultMode,omitempty"`
-	AdultOnly             bool     `json:"adultOnly,omitempty"`
-	IncludesAdultCategory bool     `json:"includesAdultCategory,omitempty"`
-	PhoneSearch           bool     `json:"phoneSearch,omitempty"`
+	ID                    string     `json:"id"`
+	Keyword               string     `json:"keyword"`
+	YesterdaySuccessRate  *float64   `json:"yesterdaySuccessRate"`
+	LastPhoneSearchAt     *time.Time `json:"lastPhoneSearchAt,omitempty"`
+	SearchURL             string     `json:"searchUrl,omitempty"`
+	AdultMode             bool       `json:"adultMode,omitempty"`
+	AdultOnly             bool       `json:"adultOnly,omitempty"`
+	IncludesAdultCategory bool       `json:"includesAdultCategory,omitempty"`
+	PhoneSearch           bool       `json:"phoneSearch,omitempty"`
 }
 
 type mobileSiteTasks struct {
 	Site                 model.Site         `json:"site"`
 	AdultModeSupported   bool               `json:"adultModeSupported"`
 	YesterdaySuccessRate *float64           `json:"yesterdaySuccessRate"`
+	LastPhoneSearchAt    *time.Time         `json:"lastPhoneSearchAt,omitempty"`
 	Tasks                []mobileSearchTask `json:"tasks"`
 }
 
 func (s *server) mobileTasks(r *http.Request, owner string) (any, error) {
 	watchers, err := s.hunters.List(r.Context(), owner)
+	if err != nil {
+		return nil, err
+	}
+	lastPhoneSearches, err := s.hunters.LastPhoneSearches(r.Context(), owner)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +178,13 @@ func (s *server) mobileTasks(r *http.Request, owner string) (any, error) {
 		}
 		group := &groups[index]
 		task := mobileSearchTask{ID: watcher.ID, YesterdaySuccessRate: siteCounts.Tasks[watcher.ID].SuccessRate()}
+		if latest := lastPhoneSearches[watcher.Site][watcher.ID]; !latest.IsZero() {
+			completedAt := latest.UTC()
+			task.LastPhoneSearchAt = &completedAt
+			if group.LastPhoneSearchAt == nil || completedAt.After(*group.LastPhoneSearchAt) {
+				group.LastPhoneSearchAt = &completedAt
+			}
+		}
 		if condition, err := model.ReadCondition(watcher.Site, watcher.Condition); err == nil {
 			task.Keyword = condition.Keyword
 			task.SearchURL = market.SearchURL(watcher.Site, condition)
@@ -224,14 +241,17 @@ func (s *server) mobilePhoneSearch(r *http.Request, owner string) (any, error) {
 }
 
 type mobileProduct struct {
-	ID      uint64     `json:"id,string"`
-	Site    model.Site `json:"site"`
-	Name    string     `json:"name"`
-	Price   string     `json:"price"`
-	URL     string     `json:"url"`
-	Image   string     `json:"image"`
-	Sold    bool       `json:"sold"`
-	FoundAt time.Time  `json:"foundAt"`
+	ID                 uint64                   `json:"id,string"`
+	Site               model.Site               `json:"site"`
+	Name               string                   `json:"name"`
+	Price              string                   `json:"price"`
+	URL                string                   `json:"url"`
+	Image              string                   `json:"image"`
+	Sold               bool                     `json:"sold"`
+	FoundAt            time.Time                `json:"foundAt"`
+	Trackable          bool                     `json:"trackable,omitempty"`
+	PriceChange        bool                     `json:"priceChange,omitempty"`
+	AvailabilityChange model.AvailabilityChange `json:"availabilityChange,omitempty"`
 }
 
 func (s *server) mobileProducts(r *http.Request, owner string) (any, error) {
@@ -242,9 +262,12 @@ func (s *server) mobileProducts(r *http.Request, owner string) (any, error) {
 	rows := make([]mobileProduct, 0, len(products))
 	for _, product := range products {
 		item := product.Item
+		_, linkErr := market.ParseDetailLink(item.URL)
 		rows = append(rows, mobileProduct{ID: product.ID, Site: product.Site, Name: item.Name,
 			Price: item.SearchPrice(product.Site), URL: item.URL, Image: item.Image, FoundAt: product.FoundAt,
-			Sold: item.Status == "sold_out" || (!item.ListingUpdate && product.Site == model.Mercari && item.Status != "STATUS_ON_SALE")})
+			Trackable:   !item.PriceChange && item.AvailabilityChange == "" && linkErr == nil,
+			PriceChange: item.PriceChange, AvailabilityChange: item.AvailabilityChange,
+			Sold: item.Status == model.ListingSoldOut || (!item.ListingUpdate && product.Site == model.Mercari && item.Status != "STATUS_ON_SALE")})
 	}
 	return rows, nil
 }

@@ -97,16 +97,18 @@ func (s *Service) AcceptPhoneSearch(ctx context.Context, owner string, site mode
 		return 0, problem.PhoneSearchMismatch
 	}
 	// Recheck active mode in the write transaction. Phone results go to the app only.
-	if len(items) > 0 {
-		saved, err := s.db.AcceptPhoneResults(ctx, w, condition, items)
-		if err != nil {
-			return 0, err
-		}
-		if saved > 0 {
-			s.signalDiscoveries(w.Owner)
-		}
+	saved, err := s.db.AcceptPhoneResults(ctx, w, condition, items)
+	if err != nil {
+		return 0, err
+	}
+	if saved > 0 {
+		s.signalDiscoveries(w.Owner)
 	}
 	return len(items), nil
+}
+
+func (s *Service) LastPhoneSearches(ctx context.Context, owner string) (map[model.Site]map[string]time.Time, error) {
+	return s.db.LastPhoneSearches(ctx, owner)
 }
 
 // StartScan starts all search tasks, or only the failed tasks for the selected site.

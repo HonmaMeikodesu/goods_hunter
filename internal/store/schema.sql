@@ -205,6 +205,15 @@ CREATE TABLE IF NOT EXISTS `search_scan_record` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS `last_phone_search` (
+  `userEmail` varchar(255) NOT NULL,
+  `site` varchar(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `watcherId` varchar(255) NOT NULL,
+  `completedAt` datetime(3) NOT NULL,
+  PRIMARY KEY (`userEmail`,`site`,`watcherId`),
+  FOREIGN KEY (`userEmail`) REFERENCES `user`(`email`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS `active_search_mode` (
   `userEmail` varchar(255) NOT NULL,
   PRIMARY KEY (`userEmail`),

@@ -69,10 +69,10 @@ func saveActiveProducts(ctx context.Context, tx *sql.Tx, owner string, site mode
 	return count, nil
 }
 
-// AcceptPassiveSnapshot saves the App discovery and advances the watcher together.
-func (s *Store) AcceptPassiveSnapshot(ctx context.Context, w model.Watcher, next model.Snapshot, site model.Site, item model.Item) error {
+// AcceptSnapshotUpdate saves the App discovery and advances the watcher together.
+func (s *Store) AcceptSnapshotUpdate(ctx context.Context, w model.Watcher, next model.Snapshot, site model.Site, item model.Item, removeWatcher bool) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if next.Status == "sold_out" {
+		if removeWatcher {
 			if err := deleteWatcher(ctx, tx, w.Site, w.ID, w.Owner); err != nil {
 				return err
 			}
@@ -91,8 +91,16 @@ func (s *Store) AcceptPassiveSnapshot(ctx context.Context, w model.Watcher, next
 }
 
 type DiscoveryUpdate struct {
-	Cursor uint64 `json:"cursor,string"`
-	Alerts int    `json:"alerts"`
+	Cursor         uint64                 `json:"cursor,string"`
+	Alerts         int                    `json:"alerts"`
+	TrackingChange *TrackingChangePreview `json:"trackingChange,omitempty"`
+}
+
+type TrackingChangePreview struct {
+	Site               model.Site               `json:"site"`
+	Name               string                   `json:"name"`
+	Price              string                   `json:"price,omitempty"`
+	AvailabilityChange model.AvailabilityChange `json:"availabilityChange,omitempty"`
 }
 
 func (s *Store) DiscoveryUpdate(ctx context.Context, owner string, after *uint64) (DiscoveryUpdate, error) {
@@ -101,13 +109,36 @@ func (s *Store) DiscoveryUpdate(ctx context.Context, owner string, after *uint64
 		err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM active_search_product WHERE userEmail=?", owner).Scan(&update.Cursor)
 		return update, err
 	}
+	const notify = "viewed=0 AND JSON_UNQUOTE(JSON_EXTRACT(item,'$.notify'))='true'"
+	const availability = "JSON_UNQUOTE(JSON_EXTRACT(item,'$.AvailabilityChange')) IN ('restocked','sold_out')"
+	const price = "JSON_UNQUOTE(JSON_EXTRACT(item,'$.PriceChange'))='true'"
+	var trackedID uint64
 	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0),"+
-		" COUNT(CASE WHEN viewed=0 AND JSON_UNQUOTE(JSON_EXTRACT(item,'$.notify'))='true' THEN 1 END)"+
-		" FROM active_search_product WHERE userEmail=? AND id>?", owner, *after).Scan(&update.Cursor, &update.Alerts)
+		" COUNT(CASE WHEN "+notify+" THEN 1 END),"+
+		" COALESCE(MAX(CASE WHEN "+notify+" AND "+availability+" THEN id END),"+
+		" MAX(CASE WHEN "+notify+" AND "+price+" THEN id END),0)"+
+		" FROM active_search_product WHERE userEmail=? AND id>?", owner, *after).Scan(&update.Cursor, &update.Alerts, &trackedID)
 	if update.Cursor == 0 {
 		update.Cursor = *after
 	}
-	return update, err
+	if err != nil || trackedID == 0 {
+		return update, err
+	}
+	var site model.Site
+	var tracked []byte
+	err = s.db.QueryRowContext(ctx, "SELECT site,item FROM active_search_product WHERE id=? AND userEmail=? AND viewed=0",
+		trackedID, owner).Scan(&site, &tracked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return update, nil
+	}
+	if err != nil {
+		return update, err
+	}
+	var item model.Item
+	if json.Unmarshal(tracked, &item) == nil {
+		update.TrackingChange = &TrackingChangePreview{Site: site, Name: item.Name, Price: item.Price, AvailabilityChange: item.AvailabilityChange}
+	}
+	return update, nil
 }
 
 func (s *Store) ActiveProducts(ctx context.Context, owner string) ([]ActiveProduct, error) {

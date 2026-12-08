@@ -23,4 +23,6 @@ const (
 	ActiveModeOff       Code = "040002"
 	ConnectionCode      Code = "040003"
 	PhoneSearchMismatch Code = "040004"
+	PriceTrackingLink   Code = "040005"
+	PriceTrackInterval  Code = "040006"
 )

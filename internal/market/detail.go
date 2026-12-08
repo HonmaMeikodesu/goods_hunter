@@ -52,6 +52,10 @@ func (c *Client) Snapshot(ctx context.Context, condition model.Condition) (model
 	default:
 		return model.Snapshot{}, InvalidRequest
 	}
+	if condition.TrackPrice {
+		// An unavailable listing can have no price block at all.
+		request.Assertion = "og:title"
+	}
 	response, err := c.render(ctx, request)
 	if err != nil {
 		return model.Snapshot{}, err
@@ -63,15 +67,42 @@ func (c *Client) Snapshot(ctx context.Context, condition model.Condition) (model
 	if err != nil {
 		return model.Snapshot{}, err
 	}
+	if condition.TrackPrice {
+		resolved, err := ParseDetailLink(response.URL)
+		if err != nil || resolved.DetailSite != site || resolved.GoodID != id {
+			return model.Snapshot{}, TargetMismatch
+		}
+	}
 	price := doc.Find(priceSelector).First().Text()
-	title := doc.Find(`meta[property="og:title"]`).First().AttrOr("content", "")
 	sold := soldSelector != "" && doc.Find(soldSelector).Length() > 0
-	if strings.TrimSpace(title) == "" || (strings.TrimSpace(price) == "" && !sold) {
+	var canBuy bool
+	if condition.TrackPrice {
+		switch site {
+		case "yahoo":
+			price = yahooCurrentPrice(doc)
+			sold = yahooAuctionEnded(doc)
+		case "surugaya":
+			sold = surugayaWaitingForStock(doc)
+			price = trackingYen(price)
+			if sold {
+				price = ""
+			} else if price == "" {
+				canBuy = surugayaCanAddToCart(doc)
+			}
+		default:
+			price = trackingYen(price)
+			if site == "mercari" && price == "" {
+				price = trackingYen(doc.Find(`[data-testid="price"]`).First().Text())
+			}
+		}
+	}
+	title := doc.Find(`meta[property="og:title"]`).First().AttrOr("content", "")
+	if strings.TrimSpace(title) == "" || (strings.TrimSpace(price) == "" && !sold && !canBuy) {
 		return model.Snapshot{}, InvalidItems
 	}
-	status := "on_sale"
+	status := model.ListingOnSale
 	if sold {
-		status = "sold_out"
+		status = model.ListingSoldOut
 	}
 	image := doc.Find(`meta[property="og:image"]`).First().AttrOr("content", "")
 	return model.Snapshot{ID: id, Name: title, Price: price, Status: status,
