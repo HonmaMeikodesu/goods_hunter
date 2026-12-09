@@ -12,7 +12,7 @@ export function Action({ label, onPress, disabled, primary, selected, accessibil
 }) {
   const { colors, mode } = useCornflower();
   const styles = actionStyles[mode];
-  const foreground = primary ? colors.onBrand : selected ? colors.onPrimaryContainer : colors.primary;
+  const foreground = primary ? colors.onPrimary : selected ? colors.onPrimaryContainer : colors.primary;
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled, selected }}
     disabled={disabled} onPress={onPress} style={[styles.action, selected && styles.selected, primary && styles.primary, disabled && styles.disabled]}>
     {({ pressed }) => <>
@@ -29,7 +29,7 @@ function createStyles(colors: CornflowerColors) {
       borderRadius: corner.full, paddingHorizontal: space[12],
     },
     actionText: { ...typography.labelLarge, color: colors.primary },
-    primary: { backgroundColor: colors.brand, borderWidth: 1, borderColor: colors.brandOutline, marginTop: space[4] },
+    primary: { backgroundColor: colors.primary },
     selected: { backgroundColor: colors.primaryContainer },
     pressLayer: { ...StyleSheet.absoluteFill, opacity: cornflowerState.pressedStateLayerOpacity },
     disabled: { backgroundColor: `${colors.onSurface}${disabledContainerAlpha}`, borderColor: 'transparent' },

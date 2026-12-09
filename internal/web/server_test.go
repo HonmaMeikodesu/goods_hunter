@@ -218,6 +218,10 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		t.Fatalf("unexpected first discovery cursor: %s", initialDiscoveries.Body)
 	}
 	call("GET", mobile+"price-tracks", "", "", nil, 401, "010102")
+	if err := db.CreateWatcher(t.Context(), model.Watcher{ID: model.NewID(), Site: model.Surveillance, Owner: legacyEmail,
+		Schedule: "0 * * * *", Condition: `{"type":"mercari","goodId":"m456"}`}); err != nil {
+		t.Fatal(err)
+	}
 	call("POST", mobile+"price-tracks", "application/json", `{"url":"https://example.invalid/item/m123"}`, nil, 400, "040005", token)
 	call("POST", mobile+"price-tracks", "application/json", `{"url":"https://jp.mercari.com/item/m123","intervalMinutes":3}`, nil, 200, "200", token)
 	call("POST", mobile+"price-tracks", "application/json", `{"url":"https://jp.mercari.com/item/m123?ref=app"}`, nil, 200, "200", token)

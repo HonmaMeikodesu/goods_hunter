@@ -62,7 +62,7 @@ function extract({ cards = [], mobileCards = [], yahooTitles = [], yahooCards = 
     },
   };
   const href = site === 'YAHOO' ? yahooPageURL : pageURL;
-  const sample = site === 'YAHOO' ? { kind: 'yahoo-capture', url: href, expected: yahooCaptureExpected } : null;
+  const sample = site === 'YAHOO' ? { kind: 'search-readiness', includeResults: true, url: href, expected: yahooCaptureExpected, matchesTask: true } : null;
   const result = runInNewContext(script.trim() + '(' + limit + ',' + JSON.stringify(sample) + ',' + JSON.stringify(site) + ')', {
     document, location: { href }, URL, getComputedStyle: () => ({ visibility: 'visible' }),
   });
@@ -333,6 +333,17 @@ test('Yahoo auctions capture visible prices and omit tracking data from the deta
   assert.doesNotMatch(result.payload, /private-value/);
 });
 
+test('Yahoo auctions accept a matching result page with tax labels on visible prices', () => {
+  const yahooState = yahooNextState(yahooListing(['Sample123', 'Sample456']));
+  const result = extract({ site: 'YAHOO', yahooState, yahooTitles: [
+    yahooTitle(),
+    yahooTitle('/jp/auction/Sample456', '１,１００円（税込）', '2,200円 (税込)'),
+  ] });
+  assert.equal(result.status, 'ready');
+  const items = JSON.parse(result.payload).items;
+  assert.deepEqual(items.map(({ price, buyNow }) => [price, buyNow]), [['1001', '1500'], ['1100', '2200']]);
+});
+
 test('legacy Yahoo layout reads auction title and price without including Fleamarket cards', () => {
   function legacy(href) {
     const title = { getAttribute: key => ({ href, 'data-auction-title': '適合商品', 'data-auction-price': '800' })[key] ?? null };
@@ -374,7 +385,7 @@ test('Yahoo auctions do not submit invalid links or use a shipping label as the 
 function inspectYahoo({ navigation = [], resources = [], cards = [yahooTitle()], blocked = false, readyState = 'complete',
   current = yahooPageURL, sampleURL = current, structured = [], previousList, listSalt, pageData, inlineScripts = [],
   previousSortProbe, notices = [], relatedLinks = [], legacyCards = [], kind = 'yahoo-result-state', expected = yahooCaptureExpected,
-  signInPrompts = [], accountLinks = [], matchesTask = true, requiresYahooLogin = false } = {}) {
+  signInPrompts = [], accountLinks = [], matchesTask = true, requiresYahooLogin = false, includeResults = false } = {}) {
   const document = {
     title: blocked ? 'Just a moment...' : 'Listings',
     readyState,
@@ -397,6 +408,7 @@ function inspectYahoo({ navigation = [], resources = [], cards = [yahooTitle()],
     kind,
     expected,
     matchesTask,
+    includeResults,
     requiresYahooLogin,
     previousList,
     listSalt,
@@ -488,7 +500,7 @@ test('Yahoo preparation catches a visible login gate and requires current applie
   assert.notEqual(inspectYahoo({ ...options, inlineScripts: [] }).status, 'ready');
   const ready = inspectYahoo({ ...options, signInPrompts: [node(login.textContent, false)] });
   assert.deepEqual(ready, { status: 'ready' });
-  assert.equal(inspectYahoo({ ...options, signInPrompts: [login], kind: 'yahoo-capture' }).status, 'login');
+  assert.equal(inspectYahoo({ ...options, signInPrompts: [login], kind: 'search-readiness', includeResults: true }).status, 'login');
 });
 
 test('a Yahoo account log-in link blocks adult categories without blocking ordinary verified results', () => {
@@ -496,7 +508,7 @@ test('a Yahoo account log-in link blocks adult categories without blocking ordin
   const options = { inlineScripts: [yahooNextState(yahooListing())], kind: 'search-readiness', accountLinks };
   assert.deepEqual(inspectYahoo(options), { status: 'ready' });
   assert.equal(inspectYahoo({ ...options, requiresYahooLogin: true }).status, 'login');
-  assert.equal(inspectYahoo({ ...options, requiresYahooLogin: true, kind: 'yahoo-capture' }).status, 'login');
+  assert.equal(inspectYahoo({ ...options, requiresYahooLogin: true, kind: 'search-readiness', includeResults: true }).status, 'login');
   const external = [{ ...node('ログイン'), getAttribute: () => 'https://other.invalid/config/login' }];
   assert.deepEqual(inspectYahoo({ ...options, requiresYahooLogin: true, accountLinks: external }), { status: 'ready' });
 });
@@ -528,21 +540,21 @@ test('Yahoo capture requires an applied ordinary listing bound to complete visib
   assert.deepEqual(diagnostic, {
     sort: 'match', query: 'match', mode: 'newest', association: 'projected', sourceRows: 4, state: 'verified', reason: 'ok',
   });
-  const captured = inspectYahoo({ cards, inlineScripts, kind: 'yahoo-capture' });
+  const captured = inspectYahoo({ cards, inlineScripts, kind: 'search-readiness', includeResults: true });
   assert.equal(captured.status, 'ready');
   assert.equal(captured.report.yahooApplied, true);
   assert.deepEqual(JSON.parse(captured.payload).items.map(item => item.href.split('/').pop()), ids);
-  assert.equal(inspectYahoo({ cards, inlineScripts, kind: 'yahoo-capture', sampleURL: yahooPageURL + '&b=51' }).status,
+  assert.equal(inspectYahoo({ cards, inlineScripts, kind: 'search-readiness', includeResults: true, sampleURL: yahooPageURL + '&b=51' }).status,
     'sample-page-changed');
-  assert.equal(inspectYahoo({ cards, inlineScripts, kind: 'yahoo-capture', readyState: 'loading' }).status, 'sample-loading');
-  assert.equal(inspectYahoo({ cards, inlineScripts, kind: 'yahoo-capture', blocked: true }).status, 'verification');
+  assert.equal(inspectYahoo({ cards, inlineScripts, kind: 'search-readiness', includeResults: true, readyState: 'loading' }).status, 'sample-loading');
+  assert.equal(inspectYahoo({ cards, inlineScripts, kind: 'search-readiness', includeResults: true, blocked: true }).status, 'verification');
 });
 
 test('Yahoo refuses stale, ambiguous, featured, and request echo candidates', () => {
   const ids = ['Sample123', 'Sample124'];
   const cards = ids.map(id => yahooTitle('/jp/auction/' + id));
   const sample = (listing, options = {}, featured) =>
-    inspectYahoo({ cards, inlineScripts: [yahooNextState(listing, featured)], kind: 'yahoo-capture', ...options });
+    inspectYahoo({ cards, inlineScripts: [yahooNextState(listing, featured)], kind: 'search-readiness', includeResults: true, ...options });
   const changed = (metadata, rows = ids) => {
     const listing = yahooListing(rows);
     return { ...listing, metadata: { ...listing.metadata, ...metadata } };
@@ -586,7 +598,7 @@ test('Yahoo capture accepts zero only with matching empty ordinary metadata and 
   const exact = node('条件に一致する商品は見つかりませんでした。');
   const fallback = node('一致する商品はありません。キーワードの一部を利用した結果を表示しています。');
   const inlineScripts = [yahooNextState(yahooListing([]))];
-  const sample = options => inspectYahoo({ cards: [], inlineScripts, kind: 'yahoo-capture', ...options });
+  const sample = options => inspectYahoo({ cards: [], inlineScripts, kind: 'search-readiness', includeResults: true, ...options });
   const empty = sample({ notices: [exact] });
   assert.equal(empty.status, 'ready');
   assert.equal(empty.report.yahooApplied, true);
@@ -947,16 +959,24 @@ test('Yahoo confirms an adult task session only on the account page with an acco
 
 test('Surugaya preparation rejects Cloudflare even with a matching URL and recognises an official empty page', () => {
   const sample = { url: pageURL, kind: 'search-readiness', matchesTask: true };
-  const read = (challenge, notices, cards = []) => extractMarketplace('SURUGAYA', pageURL, {
+  const read = (challenge, notices, cards = [], options = {}) => extractMarketplace('SURUGAYA', pageURL, {
     querySelector: () => null,
     querySelectorAll: selector => selector.startsWith('#challenge-form') ? challenge :
       selector.startsWith('#search_header') ? notices : selector === '#search_result .item_box .item' ? cards : [],
-  }, sample);
+  }, { ...sample, ...options });
   assert.equal(read([node('', false)], [node('該当件数：０件')]).status, 'verification');
   assert.equal(read([], []).status, 'no-cards');
   assert.equal(read([], [], [card('Unmatched product', '/not-a-product')]).status, 'invalid-cards');
   assert.deepEqual(read([], [], [card('Valid item')]), { status: 'ready' });
   assert.deepEqual(read([], [node('該当件数：０件')]), { status: 'ready' });
+
+  const capture = { includeResults: true };
+  assert.equal(read([node('', false)], [], [card('Valid item')], capture).payload, undefined);
+  assert.equal(read([], [], [card('Valid item')], { ...capture, matchesTask: false }).status, 'sample-page-changed');
+  const confirmed = read([], [], [card('Valid item')], capture);
+  assert.equal(confirmed.status, 'ready');
+  assert.equal(JSON.parse(confirmed.payload).items[0].name, 'Valid item');
+  assert.deepEqual(JSON.parse(read([], [node('該当件数：０件')], [], capture).payload).items, []);
 });
 
 test('Mercari keeps the item and sold status when the card shows a non-yen currency', () => {

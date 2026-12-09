@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.json.JSONTokener
 
-private const val REQUEST_PHONE_SEARCH = 7416
+private const val REQUEST_PHONE_EXTRACTION = 7416
 private const val REQUEST_PHONE_PREPARATION = 7417
 private const val REQUEST_PHONE_CHECK = 7418
 private const val MAX_SEARCH_URL_CHARS = 4096
@@ -50,14 +50,15 @@ private const val MAX_EXTRACTION_REPLY_CHARS = MAX_RESULT_CHARS * 2 + 2048
 private const val MAX_DIAGNOSTIC_REPLY_CHARS = 8192
 private const val MAX_LINK_DIAGNOSTICS = 6
 private const val SEARCH_URL = "searchUrl"
-private const val PREPARE_SEARCH = "prepareSearch"
 internal const val SEARCH_URLS = "searchUrls"
 internal const val SEARCH_CHECKS = "searchChecks"
+internal const val AUTOMATIC_EXTRACTION = "automaticExtraction"
+internal const val SEARCH_STATUS = "status"
 internal const val REQUIRE_YAHOO_LOGIN = "requiresYahooLogin"
 internal const val MAX_PHONE_CHECK_PAGES = 32
-private const val PAGE_URL = "pageUrl"
-private const val ITEMS = "items"
-private const val DIAGNOSTIC_REPORT = "diagnosticReport"
+internal const val PAGE_URL = "pageUrl"
+internal const val ITEMS = "items"
+internal const val DIAGNOSTIC_REPORT = "diagnosticReport"
 private const val MODULE_NAME = "GoodsHunterPhoneSearch"
 
 internal enum class SearchAddressField(val label: String) {
@@ -821,7 +822,7 @@ private fun StringBuilder.appendRejectedLinks(report: JSONObject?) {
   if (otherLinks > 0) appendLine("另有 $otherLinks 条异常链接")
 }
 
-private fun extractionSummary(outcome: String, report: JSONObject?): String = buildString {
+internal fun extractionSummary(outcome: String, report: JSONObject?): String = buildString {
   fun count(key: String): String =
     report?.optInt(key, -1)?.takeIf { it >= 0 }?.toString() ?: "未检查"
   fun flag(key: String): String = when (report?.opt(key)) {
@@ -871,7 +872,13 @@ private fun decodeScriptText(raw: String?): String? =
   raw?.let { runCatching { JSONTokener(it).nextValue() as? String }.getOrNull() }
 
 internal fun decodeDiagnosticReply(raw: String?): JSONObject? =
-  decodeScriptText(raw)?.takeIf { it.length <= MAX_DIAGNOSTIC_REPLY_CHARS }
+  decodeSearchReply(raw, MAX_DIAGNOSTIC_REPLY_CHARS)
+
+internal fun decodeExtractionReply(raw: String?): JSONObject? =
+  decodeSearchReply(raw, MAX_EXTRACTION_REPLY_CHARS)
+
+private fun decodeSearchReply(raw: String?, limit: Int): JSONObject? =
+  decodeScriptText(raw)?.takeIf { it.length <= limit }
     ?.let { runCatching { JSONObject(it) }.getOrNull() }
 
 @ReactModule(name = MODULE_NAME)
@@ -894,13 +901,19 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
           if (checks == null) promise.reject("phone_search_result", "网页检查结果缺失。")
           else promise.resolve(Arguments.createArray().apply { checks.forEach(::pushString) })
         }
-        REQUEST_PHONE_SEARCH -> promise.resolve(data?.let {
-          Arguments.createMap().apply {
-            putString(PAGE_URL, it.getStringExtra(PAGE_URL))
-            putString(ITEMS, it.getStringExtra(ITEMS))
-            putString(DIAGNOSTIC_REPORT, it.getStringExtra(DIAGNOSTIC_REPORT))
-          }
-        })
+        REQUEST_PHONE_EXTRACTION -> {
+          val result = data
+          val status = result?.getStringExtra(SEARCH_STATUS)
+          if (result == null || status == null) promise.reject("phone_search_result", "自动提取结果缺失。")
+          else promise.resolve(Arguments.createMap().apply {
+            putString(SEARCH_STATUS, status)
+            if (status == "ready") {
+              putString(PAGE_URL, result.getStringExtra(PAGE_URL))
+              putString(ITEMS, result.getStringExtra(ITEMS))
+              putString(DIAGNOSTIC_REPORT, result.getStringExtra(DIAGNOSTIC_REPORT))
+            }
+          })
+        }
       }
     }
   }
@@ -910,11 +923,27 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
   override fun getName() = MODULE_NAME
 
   @ReactMethod
-  fun search(url: String, requiresYahooLogin: Boolean, promise: Promise) =
-    openPage(url, false, requiresYahooLogin, promise)
+  fun extract(url: String, requiresYahooLogin: Boolean, promise: Promise) {
+    if (phoneSite(url) == null) {
+      promise.reject("phone_search_url", "搜索链接无效。")
+      return
+    }
+    launch(REQUEST_PHONE_EXTRACTION, promise) { activity ->
+      checkIntent(activity, arrayListOf(url), booleanArrayOf(requiresYahooLogin))
+        .putExtra(AUTOMATIC_EXTRACTION, true)
+    }
+  }
 
   @ReactMethod
-  fun prepare(url: String, promise: Promise) = openPage(url, true, false, promise)
+  fun prepare(url: String, promise: Promise) {
+    if (phoneSite(url) == null) {
+      promise.reject("phone_search_url", "搜索链接无效。")
+      return
+    }
+    launch(REQUEST_PHONE_PREPARATION, promise) { activity ->
+      Intent(activity, PhoneSearchActivity::class.java).putExtra(SEARCH_URL, url)
+    }
+  }
 
   @ReactMethod
   fun check(pages: ReadableArray, promise: Promise) {
@@ -935,22 +964,14 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
       loginRequired[index] = page.getBoolean(REQUIRE_YAHOO_LOGIN)
     }
     launch(REQUEST_PHONE_CHECK, promise) { activity ->
-      Intent(activity, PhoneSearchCheckActivity::class.java)
-        .putStringArrayListExtra(SEARCH_URLS, urls)
-        .putExtra(REQUIRE_YAHOO_LOGIN, loginRequired)
+      checkIntent(activity, urls, loginRequired)
     }
   }
 
-  private fun openPage(url: String, prepare: Boolean, requiresYahooLogin: Boolean, promise: Promise) {
-    if (phoneSite(url) == null) {
-      promise.reject("phone_search_url", "搜索链接无效。")
-      return
-    }
-    launch(if (prepare) REQUEST_PHONE_PREPARATION else REQUEST_PHONE_SEARCH, promise) { activity ->
-      Intent(activity, PhoneSearchActivity::class.java).putExtra(SEARCH_URL, url)
-        .putExtra(PREPARE_SEARCH, prepare).putExtra(REQUIRE_YAHOO_LOGIN, requiresYahooLogin)
-    }
-  }
+  private fun checkIntent(activity: Activity, urls: ArrayList<String>, loginRequired: BooleanArray) =
+    Intent(activity, PhoneSearchCheckActivity::class.java)
+      .putStringArrayListExtra(SEARCH_URLS, urls)
+      .putExtra(REQUIRE_YAHOO_LOGIN, loginRequired)
 
   private fun launch(requestCode: Int, promise: Promise, target: (Activity) -> Intent) {
     UiThreadUtil.runOnUiThread {
@@ -998,19 +1019,17 @@ private fun diagnosticFingerprint(value: String?): String? =
 class PhoneSearchActivity : Activity() {
   private lateinit var browser: WebView
   private lateinit var message: TextView
-  private lateinit var extract: Button
+  private lateinit var completePreparation: Button
   private lateinit var searchCheck: Button
   private lateinit var pageMode: Button
   private lateinit var startURL: String
   private lateinit var site: PhoneSite
   private lateinit var script: String
-  private val preparing get() = intent.getBooleanExtra(PREPARE_SEARCH, false)
   private var desktopMode = true
   private val pageModeKey get() = "desktop-${site.name}"
   private var layoutPage: String? = null
   private var layoutRevision = 0
   private var addressReport: String? = null
-  private var latestExtraction: String? = null
   private var structurePage: String? = null
   private val yahooListSalt by lazy { UUID.randomUUID().toString() }
   private var yahooListFingerprint: String? = null
@@ -1060,17 +1079,15 @@ class PhoneSearchActivity : Activity() {
         loadSearchPage(if (yahooProbeOnly) startURL else taskPageURL())
       }
     })
-    extract = Button(this).apply {
-      text = if (preparing) "完成并复检" else "提取本页"
+    completePreparation = Button(this).apply {
+      text = "完成并复检"
       setOnClickListener {
-        if (preparing) {
-          CookieManager.getInstance().flush()
-          setResult(RESULT_OK)
-          finish()
-        } else capture()
+        CookieManager.getInstance().flush()
+        setResult(RESULT_OK)
+        finish()
       }
     }
-    actions.addView(extract)
+    actions.addView(completePreparation)
     pageMode = Button(this).apply { setOnClickListener { choosePageMode() } }
     actions.addView(pageMode)
     root.addView(actions)
@@ -1088,10 +1105,10 @@ class PhoneSearchActivity : Activity() {
       setOnClickListener {
         if (structurePage != null) {
           stopStructurePicking()
-          extract.isEnabled = true
+          completePreparation.isEnabled = true
           message.text = "已取消商品结构采样。"
         } else {
-          val report = listOfNotNull(yahooBlockedNavigation, latestExtraction, addressReport).joinToString("\n\n")
+          val report = listOfNotNull(yahooBlockedNavigation, addressReport).joinToString("\n\n")
           if (report.isNotEmpty()) showDiagnostic("搜索校验", report, offerStructure = canSampleStructure())
         }
       }
@@ -1106,7 +1123,7 @@ class PhoneSearchActivity : Activity() {
       if (site == PhoneSite.YAHOO) diagnostics.addView(Button(this).apply {
         text = "登录 Yahoo"
         setOnClickListener {
-          if (yahooProbeOnly || yahooSigningIn || !extract.isEnabled) return@setOnClickListener
+          if (yahooProbeOnly || yahooSigningIn || !completePreparation.isEnabled) return@setOnClickListener
           yahooSigningIn = true
           yahooReturnRetried = false
           loadSearchPage(yahooSignInURL(taskPageURL()))
@@ -1236,10 +1253,9 @@ class PhoneSearchActivity : Activity() {
         stopStructurePicking()
         loadFailed = false
         addressReport = null
-        latestExtraction = null
         searchCheck.visibility = View.GONE
         message.text = "正在加载页面…"
-        extract.isEnabled = true
+        completePreparation.isEnabled = true
         if (site == PhoneSite.YAHOO) {
           val page = Uri.parse(url)
           if (!yahooAuctionReturn(page) && !yahooSignInPage(page, yahooSigningIn)) {
@@ -1258,13 +1274,12 @@ class PhoneSearchActivity : Activity() {
       }
 
       override fun onPageFinished(view: WebView, url: String) {
-        if (isFinishing || loadFailed || url != view.url || !extract.isEnabled) return
+        if (isFinishing || loadFailed || url != view.url || !completePreparation.isEnabled) return
         if (site == PhoneSite.YAHOO) {
           if (yahooBlockedNavigation != null) return
           val page = Uri.parse(url)
           if (yahooSignInPage(page, yahooSigningIn)) {
-            message.text = if (preparing) "请在 Yahoo 网页内完成登录和追加认证，再点「完成并复检」。"
-              else "请在 Yahoo 网页内完成登录和追加认证。返回原任务后可以提取。"
+            message.text = "请在 Yahoo 网页内完成登录和追加认证，再点「完成并复检」。"
             return
           }
           if (yahooSigningIn && yahooAuctionReturn(page)) {
@@ -1278,12 +1293,9 @@ class PhoneSearchActivity : Activity() {
           }
           if (matchesSavedSearch(url)) yahooReturnRetried = false
         }
-        if (preparing && !matchesSavedSearch(url)) {
-          message.text = "完成网页登录或验证后，点「完成并复检」。"
-          return
-        }
         if (!yahooProbeOnly && !matchesSavedSearch(url)) {
-          showPageMismatch(url)
+          if (site.isSignInPage(Uri.parse(url))) message.text = "完成网页登录后，点「完成并复检」。"
+          else showPageMismatch(url)
           return
         }
         if (!yahooProbeOnly) {
@@ -1292,11 +1304,8 @@ class PhoneSearchActivity : Activity() {
         }
         addressReport = searchCheckReport(site, startURL, url)
         searchCheck.visibility = View.VISIBLE
-        message.text = when {
-          yahooProbeOnly -> "当前页面仅供诊断。点「只读诊断」查看结果，关闭后可重新打开原任务。"
-          preparing -> "完成网页登录或验证后，点「完成并复检」。"
-          else -> "看到搜索结果后，点「提取本页」。"
-        }
+        message.text = if (yahooProbeOnly) "当前页面仅供诊断。点「只读诊断」查看结果，关闭后可重新打开原任务。"
+          else "完成网页登录或验证后，点「完成并复检」。"
       }
 
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -1318,7 +1327,7 @@ class PhoneSearchActivity : Activity() {
     resetPageLayout()
     if (structurePage != null) {
       stopStructurePicking()
-      extract.isEnabled = true
+      completePreparation.isEnabled = true
     }
     searchCheck.visibility = View.GONE
     message.text = reason
@@ -1346,7 +1355,7 @@ class PhoneSearchActivity : Activity() {
   private fun inspectCurrentPage() {
     if (loadFailed) return
     val page = browser.url
-    if (page == null || page.length > MAX_SEARCH_URL_CHARS || yahooProbeAwaitingCommit || !extract.isEnabled) {
+    if (page == null || page.length > MAX_SEARCH_URL_CHARS || yahooProbeAwaitingCommit || !completePreparation.isEnabled) {
       message.text = "请等当前任务的网页加载完成后再检查。"
       return
     }
@@ -1403,12 +1412,12 @@ class PhoneSearchActivity : Activity() {
       }
     }
     val unknown = "与当前列表绑定的站方状态　未知\n实际排序　未知 · va 对应条件　未知"
-    extract.isEnabled = false
+    completePreparation.isEnabled = false
     message.text = "正在查看当前结果页的请求记录…"
     try {
       browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
-        extract.isEnabled = true
+        completePreparation.isEnabled = true
         if (loadFailed) return@evaluateJavascript
         if (browser.url != page) {
           message.text = "页面已变化，请等列表加载后重新检查。"
@@ -1456,7 +1465,7 @@ class PhoneSearchActivity : Activity() {
         showDiagnostic("雅虎拍卖只读诊断", "$address\n\n" + (detail ?: unknown), compareYahooRoute = action)
       }
     } catch (_: RuntimeException) {
-      extract.isEnabled = true
+      completePreparation.isEnabled = true
       message.text = priorMessage
       showDiagnostic("雅虎拍卖只读诊断", "$address\n\n$unknown")
     }
@@ -1487,19 +1496,19 @@ class PhoneSearchActivity : Activity() {
   private fun openYahooProbe(mode: YahooProbe, target: String) {
     yahooProbe = mode
     if (mode == YahooProbe.COMPLETE) yahooComparison = null
-    extract.visibility = View.GONE
+    completePreparation.visibility = View.GONE
     loadSearchPage(target)
   }
 
   private fun readXianyuTitleLengths(page: String) {
     val sample = JSONObject().put("url", page).put("kind", "xianyu-title-lengths")
     val generation = navigation
-    extract.isEnabled = false
+    completePreparation.isEnabled = false
     message.text = "正在检查当前页标题长度…"
     try {
       browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
-        extract.isEnabled = true
+        completePreparation.isEnabled = true
         if (loadFailed || browser.url != page) {
           message.text = "页面已变化，请在当前任务的第一页重新检查。"
           return@evaluateJavascript
@@ -1517,19 +1526,19 @@ class PhoneSearchActivity : Activity() {
         }
       }
     } catch (_: RuntimeException) {
-      extract.isEnabled = true
+      completePreparation.isEnabled = true
       message.text = "无法读取当前页标题长度。"
     }
   }
 
   private fun canSampleStructure(): Boolean =
-    !yahooProbeOnly && !loadFailed && extract.isEnabled && browser.url?.let(::matchesSavedSearch) == true
+    !yahooProbeOnly && !loadFailed && completePreparation.isEnabled && browser.url?.let(::matchesSavedSearch) == true
 
   private fun startStructurePicking() {
     val page = browser.url ?: return
     if (!canSampleStructure()) return
     structurePage = page
-    extract.isEnabled = false
+    completePreparation.isEnabled = false
     searchCheck.text = "取消结构采样"
     message.text = "请轻点一件可见商品的标题。"
   }
@@ -1541,7 +1550,7 @@ class PhoneSearchActivity : Activity() {
 
   private fun readStructureAt(page: String, x: Double, y: Double) {
     if (loadFailed || browser.url != page || !matchesSavedSearch(page) || x !in 0.0..1.0 || y !in 0.0..1.0) {
-      extract.isEnabled = true
+      completePreparation.isEnabled = true
       message.text = "请在当前任务的商品列表上采样。"
       return
     }
@@ -1551,7 +1560,7 @@ class PhoneSearchActivity : Activity() {
     try {
       browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$point,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
-        extract.isEnabled = true
+        completePreparation.isEnabled = true
         if (loadFailed || browser.url != page) {
           message.text = "页面已变化，请在商品列表重新采样。"
           return@evaluateJavascript
@@ -1572,7 +1581,7 @@ class PhoneSearchActivity : Activity() {
         }
       }
     } catch (_: RuntimeException) {
-      extract.isEnabled = true
+      completePreparation.isEnabled = true
       message.text = "无法读取商品结构，可重新采样。"
     }
   }
@@ -1588,104 +1597,6 @@ class PhoneSearchActivity : Activity() {
   }
 
   private fun matchesSavedSearch(url: String) = matchesPhoneTask(site, startURL, url)
-
-  private fun recordExtractionFailure(outcome: String, report: JSONObject? = null) {
-    latestExtraction = "${extractionSummary(outcome, report)}\n上传　未发起"
-    searchCheck.visibility = View.VISIBLE
-  }
-
-  private fun showReadFailure(outcome: String, report: JSONObject? = null) {
-    recordExtractionFailure(outcome, report)
-    message.text = "$outcome。点「查看搜索校验」复制诊断。"
-  }
-
-  private fun capture() {
-    if (yahooProbeOnly || loadFailed) return
-    latestExtraction = null
-    val url = browser.url
-    if (url == null || url == "about:blank") {
-      message.text = "请等搜索页显示后再提取。"
-      recordExtractionFailure("搜索页尚未加载")
-      return
-    }
-    if (site == PhoneSite.YAHOO && yahooSigningIn) {
-      showReadFailure("请完成 Yahoo 登录并返回原任务后再提取")
-      return
-    }
-    if (!matchesSavedSearch(url)) {
-      showPageMismatch(url)
-      recordExtractionFailure("提取前的网页地址校验失败")
-      return
-    }
-    extract.isEnabled = false
-    message.text = "正在读取商品…"
-    val generation = navigation
-    val sample = if (site == PhoneSite.YAHOO) JSONObject().put("kind", "yahoo-capture")
-      .put("url", url).put("expected", yahooExpectedConditions(startURL))
-      .put(REQUIRE_YAHOO_LOGIN, intent.getBooleanExtra(REQUIRE_YAHOO_LOGIN, false)).toString() else "null"
-    try {
-      browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
-        if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript
-        extract.isEnabled = true
-        val current = browser.url.orEmpty()
-        if ((site == PhoneSite.YAHOO && current != url) || !matchesSavedSearch(current)) {
-          showPageMismatch(current)
-          recordExtractionFailure("读取后的网页地址校验失败")
-          return@evaluateJavascript
-        }
-        finishCapture(raw)
-      }
-    } catch (_: RuntimeException) {
-      extract.isEnabled = true
-      showReadFailure("无法执行读取脚本")
-    }
-  }
-
-  private fun finishCapture(raw: String?) {
-    if (yahooProbeOnly) return
-    val text = decodeScriptText(raw)
-    if (text == null) {
-      showReadFailure("脚本未返回可读结果")
-      return
-    }
-    if (text.length > MAX_EXTRACTION_REPLY_CHARS) {
-      showReadFailure("脚本回包超过长度上限（${text.length} 字符）")
-      return
-    }
-    val reply = runCatching { JSONObject(text) }.getOrNull()
-    val report = reply?.optJSONObject("report")
-    val status = reply?.optString("status").orEmpty()
-    if (status != "ready" || report == null) {
-      showReadFailure(extractionFailures[status] ?: "脚本回包格式无效", report)
-      return
-    }
-    if (site == PhoneSite.YAHOO && report.opt("yahooApplied") != true) {
-      showReadFailure("雅虎站方结果校验缺失", report)
-      return
-    }
-    val data = reply?.opt("payload") as? String
-    if (data != null && data.length > MAX_RESULT_CHARS) {
-      showReadFailure("商品回包超过长度上限（${data.length} 字符）", report)
-      return
-    }
-    val payload = data?.let { runCatching { JSONObject(it) }.getOrNull() }
-    val items = payload?.optJSONArray(ITEMS)
-    if (payload == null || items == null) {
-      showReadFailure("商品回包格式无效", report)
-      return
-    }
-    val documentURL = payload.optString(PAGE_URL)
-    if (!matchesSavedSearch(documentURL)) {
-      showPageMismatch(documentURL)
-      recordExtractionFailure("读取到的文档地址校验失败", report)
-      return
-    }
-    setResult(RESULT_OK, Intent()
-      .putExtra(PAGE_URL, if (site == PhoneSite.SURUGAYA) startURL else documentURL)
-      .putExtra(ITEMS, items.toString())
-      .putExtra(DIAGNOSTIC_REPORT, extractionSummary("读取通过 · ${items.length()} 件", report)))
-    finish()
-  }
 
   override fun onDestroy() {
     navigation++

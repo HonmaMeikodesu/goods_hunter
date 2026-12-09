@@ -291,11 +291,11 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	checkYahooAlert(t, s, collector, sender)
 	checkYesterdayScans(t, s, raw)
 	checkActiveSearch(t, s, collector, sender, owner, mercariID, cursor)
-	checkPriceTracking(t, s, raw, collector, sender, owner)
+	checkPriceTracking(t, s, collector, sender, owner)
 	checkStockTracking(t, s, collector, owner)
 }
 
-func checkPriceTracking(t *testing.T, s *Service, raw *sql.DB, collector *fixtureCollector, sender *fixtureSender, owner string) {
+func checkPriceTracking(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, owner string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := s.SetActiveMode(ctx, owner, true); err != nil {
@@ -308,15 +308,24 @@ func checkPriceTracking(t *testing.T, s *Service, raw *sql.DB, collector *fixtur
 	if err := s.Register(ctx, legacy); err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.db.DetailWatcherID(ctx, legacy)
+	const link = "https://page.auctions.yahoo.co.jp/jp/auction/a987654321"
+	legacyID, err := s.db.DetailWatcherID(ctx, legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.ExecContext(ctx, "UPDATE surveillance_record SET searchConditionSchema=? WHERE hunterInstanceId=? AND userEmail=?",
-		`{ "goodId":"a987654321", "type":"yahoo" }`, id, owner); err != nil {
+	if err := s.TrackPrice(ctx, owner, link, nil); !errors.Is(err, problem.DuplicateTask) {
+		t.Fatalf("adding an App track replaced an existing single-item watch: %v", err)
+	}
+	if err := s.RemovePriceTrack(ctx, owner, legacyID); !errors.Is(err, problem.TaskNotFound) {
+		t.Fatalf("the App removed a separate single-item watch: %v", err)
+	}
+	old, err := s.db.Watcher(ctx, model.Surveillance, legacyID)
+	if err != nil || old.Schedule != legacy.Schedule || old.FreezeStart == nil || old.Condition != legacy.Condition {
+		t.Fatalf("App operations changed the single-item watch: %+v (%v)", old, err)
+	}
+	if err := s.Delete(ctx, model.Surveillance, legacyID, owner); err != nil {
 		t.Fatal(err)
 	}
-	j := s.findJob(jobKey{model.Surveillance, id})
 	initial, err := s.db.DiscoveryUpdate(ctx, owner, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -336,11 +345,15 @@ func checkPriceTracking(t *testing.T, s *Service, raw *sql.DB, collector *fixtur
 			return model.Snapshot{}, ctx.Err()
 		}
 	}
-	const link = "https://page.auctions.yahoo.co.jp/jp/auction/a987654321"
 	quotes <- quote{price: "¥1000"}
 	if err := s.TrackPrice(ctx, owner, link, nil); err != nil {
 		t.Fatal(err)
 	}
+	id, err := s.db.DetailWatcherID(ctx, legacy)
+	if err != nil || id == legacyID {
+		t.Fatalf("could not find the new App tracking record: %q (%v)", id, err)
+	}
+	j := s.findJob(jobKey{model.Surveillance, id})
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		tracked, err := s.db.Watcher(ctx, model.Surveillance, id)
@@ -348,12 +361,12 @@ func checkPriceTracking(t *testing.T, s *Service, raw *sql.DB, collector *fixtur
 		if err == nil && tracked.Snapshot != nil && json.Unmarshal([]byte(*tracked.Snapshot), &snapshot) == nil &&
 			snapshot.Price == "¥1000" && len(j.slot) == 0 {
 			if tracked.Schedule != "*/2 * * * *" || tracked.FreezeStart != nil || tracked.FreezeEnd != nil {
-				t.Fatalf("the existing watch did not switch to App tracking: %+v", tracked)
+				t.Fatalf("unexpected schedule or freeze period for the new App track: %+v", tracked)
 			}
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no first quote on the existing watch: %+v (%v)", tracked, err)
+			t.Fatalf("no initial quote on the new App track: %+v (%v)", tracked, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Action } from './action';
-import { sites } from './api';
+import { ExpiredSession, sites } from './api';
 import {
   cornflowerColors, cornflowerCorner as corner, cornflowerSpace as space, cornflowerType as typography,
   type CornflowerColors,
@@ -9,12 +9,12 @@ import {
 import { useCornflower } from './design/menma/react-native';
 import {
   checkSelectedPhoneTasks, type PhoneSearchBrowser, type PhoneSearchCheck, type PhoneSearchChoice, type PhoneSearchGroup,
+  type PhoneSearchSync,
 } from './phone-search-batch';
-import type { PhoneSearchReceipt } from './phone-search-receipt';
 
-type TaskState = { status: PhoneSearchCheck | 'done' | 'skipped' | 'failed'; detail?: string };
+type TaskState = { status: PhoneSearchCheck | 'done' | 'paused' | 'failed'; detail?: string };
 const checkLabels: Record<TaskState['status'], string> = {
-  ready: '可以提取',
+  ready: '等待自动提取',
   login: '需要登录或追加认证',
   'auth-unconfirmed': '无法确认 Yahoo 登录状态',
   verification: '需要人工验证',
@@ -23,11 +23,16 @@ const checkLabels: Record<TaskState['status'], string> = {
   'network-error': '网页加载失败',
   timeout: '网页检查超时',
   'wrong-page': '网页未回到该任务的结果页',
-  'unreadable-results': '结果页的商品字段未通过校验',
+  'invalid-cards': '部分商品的名称或详情链接无法读取',
+  'invalid-prices': '部分商品的价格无法读取',
+  'too-many-cards': '结果页商品数超过读取上限',
+  'too-large': '本页商品数据超过大小上限',
+  'script-error': '读取网页时出错',
+  'unreadable-results': '无法读取本页商品数据',
   'not-ready': '未确认有效的商品列表',
   'invalid-url': '任务链接无效，请刷新任务',
   done: '已同步',
-  skipped: '已跳过',
+  paused: '已暂停',
   failed: '同步未完成',
 };
 
@@ -38,13 +43,14 @@ function checkLabel(choice: PhoneSearchChoice, result: TaskState) {
 
 export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose }: {
   groups: PhoneSearchGroup[]; active: boolean; browser: PhoneSearchBrowser;
-  onExtract: (task: PhoneSearchChoice) => Promise<PhoneSearchReceipt | null>; onClose: () => void;
+  onExtract: (task: PhoneSearchChoice) => Promise<PhoneSearchSync | null>; onClose: () => void;
 }) {
   const { colors, mode } = useCornflower();
   const styles = dialogStyles[mode];
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<Record<string, TaskState> | null>(null);
+  const [showCompleted, setShowCompleted] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const busy = useRef(false);
@@ -53,11 +59,8 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
 
   const allTasks = groups.flatMap(group => group.tasks);
   const selected = allTasks.filter(task => picked.has(task.key));
-  const ready = results ? selected.filter(task => results[task.key]?.status === 'ready') : [];
-  const waiting = results ? selected.filter(task => {
-    const status = results[task.key]?.status;
-    return status !== 'ready' && status !== 'done';
-  }) : [];
+  const unfinished = results ? selected.filter(task => results[task.key]?.status !== 'done') : [];
+  const completed = selected.length - unfinished.length;
 
   function toggleTasks(tasks: PhoneSearchChoice[]) {
     if (busy.current) return;
@@ -96,35 +99,40 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
     }
   }
 
-  async function inspect(tasks: PhoneSearchChoice[]) {
+  async function inspectAndSearch(tasks: PhoneSearchChoice[]) {
     const checked = await checkSelectedPhoneTasks(tasks, pages => activeMode.current ? browser.check(pages) : Promise.resolve(null));
     if (checked === null || !activeMode.current) return;
     setResults(previous => ({
       ...previous,
       ...Object.fromEntries(Object.entries(checked).map(([key, status]) => [key, { status }])),
     }));
+    await extractReady(tasks.filter(task => checked[task.key] === 'ready'));
   }
 
   async function prepare(task: PhoneSearchChoice) {
     if (await browser.prepare(task.url) && activeMode.current) {
       setProgress('正在重新检查网页…');
-      await inspect(waiting.filter(other => other.site === task.site));
+      await inspectAndSearch(unfinished.filter(other => other.site === task.site));
     }
   }
 
-  async function extractReady() {
+  async function extractReady(ready: PhoneSearchChoice[]) {
     for (const [index, task] of ready.entries()) {
       if (!activeMode.current) break;
-      setProgress(`正在处理 ${index + 1} / ${ready.length} · ${sites[task.site]}`);
+      setProgress(`正在自动提取 ${index + 1} / ${ready.length} · ${sites[task.site]}`);
       let result: TaskState;
+      let interrupted = false;
       try {
-        const receipt = await onExtract(task);
-        result = receipt ? { status: 'done', detail: `提取 ${receipt.extracted} 件` } : { status: 'skipped' };
+        const sync = await onExtract(task);
+        interrupted = sync === null;
+        result = sync?.status === 'done' ? { status: 'done', detail: `提取 ${sync.receipt.extracted} 件` }
+          : { status: sync?.status ?? 'paused' };
       } catch (cause) {
         result = { status: 'failed', detail: (cause as Error).message };
+        interrupted = cause instanceof ExpiredSession;
       }
       setResults(previous => ({ ...previous, [task.key]: result }));
-      if (result.status !== 'done') break;
+      if (interrupted) break;
     }
   }
 
@@ -135,7 +143,33 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
   function returnToSelection() {
     if (busy.current) return;
     setResults(null);
+    setShowCompleted(false);
     setError('');
+  }
+
+  function reviewTasks(done: boolean) {
+    return groups.map(({ site, tasks }) => {
+      const reviewed = tasks.filter(task => picked.has(task.key) && (results?.[task.key]?.status === 'done') === done);
+      if (!reviewed.length) return null;
+      return <View style={styles.group} key={site}>
+        <Text style={styles.groupTitle}>{sites[site]}</Text>
+        {reviewed.map(task => {
+          const result = results?.[task.key] ?? { status: 'not-ready' };
+          const good = result.status === 'ready' || result.status === 'done';
+          const repairable = !good && !['invalid-url', 'paused', 'failed'].includes(result.status);
+          return <View style={styles.result} key={task.key}>
+            <View style={styles.grow}>
+              <Text style={styles.keyword}>{task.keyword}</Text>
+              {task.adultLabel ? <Text style={styles.subtitle}>{task.adultLabel}</Text> : null}
+              <Text style={[styles.status, good ? styles.good : styles.attention]}>{checkLabel(task, result)}</Text>
+              {result.detail ? <Text selectable style={styles.subtitle}>{result.detail}</Text> : null}
+            </View>
+            {repairable ? <Action label="打开网页" accessibilityLabel={`打开${sites[site]}网页处理 ${task.keyword}`}
+              disabled={!!progress || !active} onPress={() => void run('等待网页处理…', () => prepare(task))} /> : null}
+          </View>;
+        })}
+      </View>;
+    });
   }
 
   return <Modal visible transparent animationType="fade" onRequestClose={dismiss}>
@@ -143,36 +177,21 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
       <View style={styles.dialog} accessibilityViewIsModal>
         <Text accessibilityRole="header" style={styles.title}>用手机搜索</Text>
         {results ? <Text style={styles.subtitle} accessibilityLiveRegion="polite">
-          可以提取 {ready.length} 项 · 待处理 {waiting.length} 项 · 已同步 {selected.length - ready.length - waiting.length} 项
+          已同步 {completed} 项 · 待处理 {unfinished.length} 项
         </Text> : <View style={styles.toolbar}>
           <Text style={styles.subtitle} accessibilityLiveRegion="polite">已选 {selected.length} / {allTasks.length} 项</Text>
           <Action label={selected.length === allTasks.length ? '取消全选' : '全选'} disabled={!!progress}
             onPress={() => toggleTasks(allTasks)} />
         </View>}
         <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
-          {groups.map(({ site, tasks }) => {
-            if (results) {
-              const reviewed = tasks.filter(task => picked.has(task.key));
-              if (!reviewed.length) return null;
-              return <View style={styles.group} key={site}>
-                <Text style={styles.groupTitle}>{sites[site]}</Text>
-                {reviewed.map(task => {
-                  const result = results[task.key] ?? { status: 'not-ready' };
-                  const good = result.status === 'ready' || result.status === 'done';
-                  const repairable = !good && result.status !== 'invalid-url';
-                  return <View style={styles.result} key={task.key}>
-                    <View style={styles.grow}>
-                      <Text style={styles.keyword}>{task.keyword}</Text>
-                      {task.adultLabel ? <Text style={styles.subtitle}>{task.adultLabel}</Text> : null}
-                      <Text style={[styles.status, good ? styles.good : styles.attention]}>{checkLabel(task, result)}</Text>
-                      {result.detail ? <Text selectable style={styles.subtitle}>{result.detail}</Text> : null}
-                    </View>
-                    {repairable ? <Action label="打开网页" accessibilityLabel={`打开${sites[site]}网页处理 ${task.keyword}`}
-                      disabled={!!progress || !active} onPress={() => void run('等待网页处理…', () => prepare(task))} /> : null}
-                  </View>;
-                })}
-              </View>;
-            }
+          {results ? <>
+            {reviewTasks(false)}
+            {completed > 0 ? <Pressable accessibilityRole="button" aria-expanded={showCompleted}
+              onPress={() => setShowCompleted(value => !value)} style={({ pressed }) => [styles.completedToggle, pressed && styles.pressed]}>
+              <Text style={styles.expandLabel}>{showCompleted ? '收起已同步任务' : '查看已同步任务'}</Text>
+            </Pressable> : null}
+            {showCompleted ? reviewTasks(true) : null}
+          </> : groups.map(({ site, tasks }) => {
             const count = tasks.filter(task => picked.has(task.key)).length;
             const open = expanded.has(site);
             return <View style={styles.group} key={site}>
@@ -201,12 +220,10 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
           <Action label="关闭" onPress={dismiss} disabled={!!progress} />
           {results ? <>
             <Action label="返回选择" disabled={!!progress} onPress={returnToSelection} />
-            {waiting.length ? <Action label="重新检查" disabled={!!progress || !active}
-              onPress={() => void run('正在重新检查网页…', () => inspect(waiting))} /> : null}
-            {ready.length ? <Action primary label={`提取 ${ready.length} 项`} disabled={!!progress || !active}
-              onPress={() => void run('准备打开搜索结果…', extractReady)} /> : null}
-          </> : <Action primary label="开始检查" disabled={!selected.length || !!progress || !active}
-            onPress={() => void run('正在检查网页…', () => inspect(selected))} />}
+            {unfinished.length ? <Action label="重试未完成" disabled={!!progress || !active}
+              onPress={() => void run('正在重新检查网页…', () => inspectAndSearch(unfinished))} /> : null}
+          </> : <Action primary label="开始搜索" disabled={!selected.length || !!progress || !active}
+            onPress={() => void run('正在检查网页…', () => inspectAndSearch(selected))} />}
         </View>
       </View>
     </View>
@@ -256,6 +273,8 @@ function createStyles(colors: CornflowerColors) {
     grow: { flex: 1, minWidth: 0 },
     expand: { minHeight: space[48], justifyContent: 'center', paddingHorizontal: space[12], borderRadius: corner.full },
     expandLabel: { ...typography.labelMedium, color: colors.primary },
+    completedToggle: { minHeight: space[48], justifyContent: 'center', paddingHorizontal: space[12],
+      borderRadius: corner.medium, marginBottom: space[8], backgroundColor: colors.surfaceContainerLow },
     pressed: { backgroundColor: colors.primaryContainer },
     checkbox: {
       width: space[20], height: space[20], borderWidth: 1, borderColor: colors.outline,

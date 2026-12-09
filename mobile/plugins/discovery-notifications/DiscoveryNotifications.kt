@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -175,6 +176,9 @@ class DiscoveryNotificationService : Service() {
   @Suppress("DEPRECATION")
   private fun notification(channel: String, title: String, body: String): Notification.Builder {
     val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    if (channel == ALERT_CHANNEL) {
+      open.setAction(Intent.ACTION_VIEW).setData(Uri.parse("goods-hunter://discoveries"))
+    }
     val pending = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel) else Notification.Builder(this).apply {
       setPriority(if (channel == ALERT_CHANNEL) Notification.PRIORITY_HIGH else Notification.PRIORITY_LOW)

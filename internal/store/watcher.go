@@ -196,7 +196,7 @@ func (s *Store) UpdateWatcher(ctx context.Context, w model.Watcher) error {
 		after, _ := model.ReadCondition(w.Site, w.Condition)
 		set := "schedule=?,searchConditionSchema=?"
 		args := []any{w.Schedule, w.Condition}
-		if t.baseline || w.FreezeStart != nil || after.TrackPrice {
+		if t.baseline || w.FreezeStart != nil {
 			set += ",freezingStart=?,freezingEnd=?"
 			args = append(args, w.FreezeStart, w.FreezeEnd)
 		}

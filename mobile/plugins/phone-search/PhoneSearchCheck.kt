@@ -37,6 +37,7 @@ class PhoneSearchCheckActivity : Activity() {
   private lateinit var progress: TextView
   private lateinit var script: String
   private lateinit var urls: List<String>
+  private val extracting get() = intent.getBooleanExtra(AUTOMATIC_EXTRACTION, false)
   private val checks = ArrayList<String>()
   private var current: PageCheck? = null
   private var yahooAccountStatus: String? = null
@@ -68,7 +69,7 @@ class PhoneSearchCheckActivity : Activity() {
     }
     panel.addView(progress)
     panel.addView(Button(this).apply {
-      text = "取消检查"
+      text = "停止本轮"
       setOnClickListener { finish() }
     })
     container.addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -97,7 +98,8 @@ class PhoneSearchCheckActivity : Activity() {
       handler.post(::nextPage)
       return
     }
-    progress.text = "正在检查 ${site.displayName}\n${checks.size + 1} / ${urls.size}"
+    progress.text = if (extracting) "正在自动提取 ${site.displayName}"
+      else "正在检查 ${site.displayName}\n${checks.size + 1} / ${urls.size}"
     val check = PageCheck(site, url, requiresYahooLogin)
     current = check
     check.start()
@@ -121,7 +123,7 @@ class PhoneSearchCheckActivity : Activity() {
         !loaded -> "timeout"
         checkingYahooAccount -> "auth-unconfirmed"
         !matchesPhoneTask(site, url, browser.url.orEmpty()) || latestStatus in mismatchedResult -> "wrong-page"
-        latestStatus in unreadableResult -> "unreadable-results"
+        latestStatus in unreadableResult -> latestStatus
         else -> "not-ready"
       })
     }
@@ -196,11 +198,13 @@ class PhoneSearchCheckActivity : Activity() {
       if (completed || !loaded || isFinishing || isDestroyed) return
       val address = browser.url ?: return
       val pageGeneration = generation
+      val includeResults = extracting && !checkingYahooAccount && readyAddress == address
       val sample = JSONObject().put("url", address)
       if (checkingYahooAccount) {
         sample.put("kind", "yahoo-account-readiness")
       } else {
         sample.put("kind", "search-readiness").put("matchesTask", matchesPhoneTask(site, url, address))
+          .put("includeResults", includeResults)
         if (site == PhoneSite.YAHOO) sample.put("expected", yahooExpectedConditions(url))
           .put(REQUIRE_YAHOO_LOGIN, requiresYahooLogin)
       }
@@ -208,14 +212,18 @@ class PhoneSearchCheckActivity : Activity() {
         browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
           if (completed || isFinishing || isDestroyed || generation != pageGeneration) return@evaluateJavascript
           if (browser.url == address) {
-            latestStatus = decodeDiagnosticReply(raw)?.optString("status").orEmpty()
+            val reply = if (includeResults) decodeExtractionReply(raw) else decodeDiagnosticReply(raw)
+            latestStatus = reply?.optString(SEARCH_STATUS).orEmpty()
             when (latestStatus) {
               "verification" -> return@evaluateJavascript finishPage("verification")
               "login" -> return@evaluateJavascript finishPage("login")
               "ready" -> {
                 httpFailure()?.let { return@evaluateJavascript finishPage(it) }
-                // A second read on the same document avoids accepting results during a site redirect.
-                if (readyAddress == address) return@evaluateJavascript readinessConfirmed()
+                // Only return a capture from the second valid read of this document.
+                if (readyAddress == address) {
+                  if (includeResults) finishCapture(reply, address) else readinessConfirmed()
+                  return@evaluateJavascript
+                }
                 readyAddress = address
               }
               else -> readyAddress = null
@@ -227,6 +235,26 @@ class PhoneSearchCheckActivity : Activity() {
       } catch (_: RuntimeException) {
         finishPage("network-error")
       }
+    }
+
+    private fun finishCapture(reply: JSONObject?, address: String) {
+      val report = reply?.optJSONObject("report")
+      val data = (reply?.opt("payload") as? String)?.takeIf { it.length <= MAX_RESULT_CHARS }
+      val payload = data?.let { runCatching { JSONObject(it) }.getOrNull() }
+      val items = payload?.optJSONArray(ITEMS)
+      if (items == null || report == null || (site == PhoneSite.YAHOO && report.opt("yahooApplied") != true)) {
+        finishPage("unreadable-results")
+        return
+      }
+      val documentURL = payload.optString(PAGE_URL)
+      if (documentURL != address || !matchesPhoneTask(site, url, documentURL)) {
+        finishPage("wrong-page")
+        return
+      }
+      finishPage("ready", Intent()
+        .putExtra(PAGE_URL, if (site == PhoneSite.SURUGAYA) url else documentURL)
+        .putExtra(ITEMS, items.toString())
+        .putExtra(DIAGNOSTIC_REPORT, extractionSummary("读取通过 · ${items.length()} 件", report)))
     }
 
     private fun readinessConfirmed() {
@@ -248,7 +276,7 @@ class PhoneSearchCheckActivity : Activity() {
       else -> null
     }
 
-    private fun finishPage(status: String) {
+    private fun finishPage(status: String, capture: Intent? = null) {
       if (completed || isFinishing || isDestroyed) return
       completed = true
       if (checkingYahooAccount) yahooAccountStatus = status
@@ -256,6 +284,11 @@ class PhoneSearchCheckActivity : Activity() {
         if (isFinishing || isDestroyed) return@post
         dispose()
         current = null
+        if (extracting) {
+          setResult(RESULT_OK, (capture ?: Intent()).putExtra(SEARCH_STATUS, status))
+          finish()
+          return@post
+        }
         checks.add(status)
         nextPage()
       }

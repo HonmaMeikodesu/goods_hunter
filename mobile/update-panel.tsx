@@ -32,7 +32,7 @@ export function UpdatePanel({ updater: softwareUpdater }: { updater: ReturnType<
     <View style={styles.heading}>
       <Image source={menma} style={styles.avatar} />
       <View>
-        <Text style={[typography.titleMedium, { color: colors.onSurface }]}>应用更新</Text>
+        <Text style={[typography.titleMedium, { color: colors.onSurface }]}>谷子猎手</Text>
         <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant }]}>{state.version} · {state.revision}</Text>
       </View>
     </View>

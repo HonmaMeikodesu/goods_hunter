@@ -18,7 +18,7 @@ type mobilePriceTrack struct {
 	Name            string     `json:"name"`
 	Price           string     `json:"price"`
 	Status          string     `json:"status"`
-	AppAlerts       bool       `json:"appAlerts"`
+	AppAlerts       bool       `json:"appAlerts"` // Kept for installed clients that use it to enable tracking controls.
 	IntervalMinutes int        `json:"intervalMinutes,omitempty"`
 	CheckedAt       *time.Time `json:"checkedAt,omitempty"`
 	ReadError       string     `json:"readError,omitempty"`
@@ -35,7 +35,7 @@ func (s *server) mobilePriceTracks(r *http.Request, owner string) (any, error) {
 			continue
 		}
 		condition, err := model.ReadCondition(w.Site, w.Condition)
-		if err != nil {
+		if err != nil || !condition.TrackPrice {
 			continue
 		}
 		var snapshot model.Snapshot
@@ -46,14 +46,10 @@ func (s *server) mobilePriceTracks(r *http.Request, owner string) (any, error) {
 		if name == "" {
 			name = condition.GoodID
 		}
-		var interval int
-		if condition.TrackPrice {
-			interval = hunter.PriceTrackMinutes(w.Schedule)
-		}
 		rows = append(rows, mobilePriceTrack{
 			ID: w.ID, Site: market.DetailMarket(condition.DetailSite), URL: market.DetailURL(condition.DetailSite, condition.GoodID),
 			Name: name, Price: snapshot.Price, Status: snapshot.Status,
-			AppAlerts: condition.TrackPrice, IntervalMinutes: interval, CheckedAt: snapshot.CheckedAt, ReadError: snapshot.ReadError,
+			AppAlerts: true, IntervalMinutes: hunter.PriceTrackMinutes(w.Schedule), CheckedAt: snapshot.CheckedAt, ReadError: snapshot.ReadError,
 		})
 	}
 	return rows, nil
@@ -86,5 +82,5 @@ func (s *server) mobileRemovePriceTrack(r *http.Request, owner string) (any, err
 	if err := decodeJSON(r, &input); err != nil {
 		return nil, problem.InvalidRequest
 	}
-	return nil, s.hunters.Delete(r.Context(), model.Surveillance, input.ID, owner)
+	return nil, s.hunters.RemovePriceTrack(r.Context(), owner, input.ID)
 }

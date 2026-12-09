@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef, type ReactNode } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, FlatList, Image, Linking, NativeModules, PermissionsAndroid, Platform, Pressable, StyleSheet,
-  Switch, Text, TextInput, View, type TextInputProps,
+  ActivityIndicator, Alert, AppState, BackHandler, FlatList, Image, Linking, NativeModules, PermissionsAndroid, Platform, Pressable,
+  RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -16,10 +16,12 @@ import {
   ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch, waitForDiscoveries,
   type ActiveState, type PriceTrack, type Product, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
+import { DashboardTabs, PanelLink, SearchButton, type DashboardTab } from './dashboard-ui';
 import {
-  phoneSearchGroups, taskAdultLabel, type PhoneSearchBrowser, type PhoneSearchChoice, type PhoneSearchGroup,
+  phoneSearchGroups, taskAdultLabel, type PhoneSearchBrowser, type PhoneSearchChoice, type PhoneSearchGroup, type PhoneSearchSync,
 } from './phone-search-batch';
 import { PhoneSearchDialog } from './phone-search-dialog';
+import type { PhoneSearchReceipt } from './phone-search-receipt';
 import { createSessionUpdater } from './software-update';
 import { UpdatePanel } from './update-panel';
 
@@ -28,13 +30,18 @@ const waiting = require('./assets/menma/waiting.png');
 const nativePhoneSearch = Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
 const phoneSearch: PhoneSearchBrowser | undefined =
   typeof nativePhoneSearch?.check === 'function' && typeof nativePhoneSearch.prepare === 'function' &&
-  typeof nativePhoneSearch.search === 'function' ? nativePhoneSearch : undefined;
+  typeof nativePhoneSearch.extract === 'function' ? nativePhoneSearch : undefined;
 const androidNotifications: {
   start(server: string, token: string): Promise<void>;
   resume(server: string, token: string): Promise<boolean>;
   stop(): Promise<void>;
 } | undefined = Platform.OS === 'android' ? NativeModules.GoodsHunterDiscoveryNotifications : undefined;
 const taskRoute = phoneSearch ? 'tasks?' + Object.keys(sites).map(site => 'phoneSearch=' + site).join('&') : 'tasks';
+const tabTitles: Record<DashboardTab, string> = { discoveries: '谷子猎手', search: '搜索', tracking: '商品追踪', settings: '设置' };
+const detailTitles = { receipt: '同步回执', 'add-tracking': '添加追踪', connection: '连接设置', updates: '应用更新' } as const;
+type DashboardDetail = { page: 'receipt' | 'connection' | 'updates' } |
+  { page: 'add-tracking'; initialLink: string; from: DashboardTab };
+type SearchDiagnostic = { site: Site; keyword: string; text: string };
 
 export default function App() {
   return <CornflowerProvider><AppContent /></CornflowerProvider>;
@@ -142,16 +149,15 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [notice, setNotice] = useState('');
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
-  const [phoneSearchReport, setPhoneSearchReport] = useState('');
+  const [searchDiagnostic, setSearchDiagnostic] = useState<SearchDiagnostic>();
   const [phoneSelection, setPhoneSelection] = useState<PhoneSearchGroup[] | null>(null);
   const [receipt, setReceipt] = useState(session.phoneSearchReceipt);
-  const [receiptOpen, setReceiptOpen] = useState(false);
   const [receiptSaveFailed, setReceiptSaveFailed] = useState(false);
   const [working, setWorking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [panel, setPanel] = useState<'updates' | 'connection' | 'tracking' | null>(null);
-  const [trackingLink, setTrackingLink] = useState('');
-  const list = useRef<FlatList<Product>>(null);
+  const [tab, setTab] = useState<DashboardTab>('discoveries');
+  const [detail, setDetail] = useState<DashboardDetail | null>(null);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const refreshID = useRef(0);
   const tasksRequestID = useRef(0);
   const busy = useRef(false);
@@ -162,6 +168,35 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const running = state?.sites.some(site => site.running) ?? false;
   const updateAvailable = update.apk !== null || update.status === 'ready';
   const phoneGroups = useMemo(() => phoneSearchGroups(taskGroups ?? []), [taskGroups]);
+
+  const selectTab = useCallback((next: DashboardTab) => {
+    setDetail(null);
+    setTab(next);
+  }, []);
+
+  const goBack = useCallback(() => {
+    if (detail?.page === 'add-tracking') selectTab(detail.from);
+    else if (detail) setDetail(null);
+    else if (tab !== 'discoveries') selectTab('discoveries');
+    else return false;
+    return true;
+  }, [detail, selectTab, tab]);
+
+  useEffect(() => {
+    const listener = BackHandler.addEventListener('hardwareBackPress', goBack);
+    return () => listener.remove();
+  }, [goBack]);
+
+  useEffect(() => {
+    const listener = Linking.addEventListener('url', ({ url }) => {
+      if (url === 'goods-hunter://discoveries') selectTab('discoveries');
+    });
+    return () => listener.remove();
+  }, [selectTab]);
+
+  useEffect(() => {
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [tab, detail]);
 
   const showError = useCallback((cause: unknown) => {
     if (cause instanceof ExpiredSession) exit.current(cause.message);
@@ -319,7 +354,6 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     setWorking(true);
     setNotice('');
     setError('');
-    setPhoneSearchReport('');
     setPhoneSelection(phoneGroups);
   }
 
@@ -329,23 +363,23 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     setWorking(false);
   }
 
-  async function searchOnPhone(task: PhoneSearchChoice) {
+  async function searchOnPhone(task: PhoneSearchChoice): Promise<PhoneSearchSync | null> {
     if (!phoneSearch || !activeMode.current) throw new Error('请切回主动模式后重试。');
-    setPhoneSearchReport('');
     let diagnosticReport: string | undefined;
     let uploadStarted = false;
+    const recordDiagnostic = (text: string) => setSearchDiagnostic({ site: task.site, keyword: task.keyword, text });
     try {
-      const result = await phoneSearch.search(task.url, task.requiresYahooLogin);
-      if (!result) return null;
+      const result = await phoneSearch.extract(task.url, task.requiresYahooLogin);
+      if (!result || !activeMode.current) return null;
+      if (result.status !== 'ready') return result;
       diagnosticReport = result.diagnosticReport;
       const items: unknown = JSON.parse(result.items);
       if (!Array.isArray(items)) throw new Error('手机搜索返回的商品列表无法读取。');
       uploadStarted = true;
-      if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
+      if (diagnosticReport) recordDiagnostic(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
       const nextReceipt = await submitPhoneSearch(session, task.site, { taskId: task.id, pageUrl: result.pageUrl, items });
-      if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　服务端已确认`);
+      if (diagnosticReport) recordDiagnostic(`${diagnosticReport}\n上传　服务端已确认`);
       setReceipt(nextReceipt);
-      setReceiptOpen(true);
       setReceiptSaveFailed(false);
       try {
         await savePhoneSearchReceipt(session, nextReceipt);
@@ -353,11 +387,11 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         setReceiptSaveFailed(true);
       }
       await Promise.all([refresh(), refreshTasks()]);
-      return nextReceipt;
+      return { status: 'done', receipt: nextReceipt };
     } catch (cause) {
       const report = diagnosticReport && `${diagnosticReport}\n上传　${uploadStarted ? '已发起，未取得成功回执' : '未发起'}`;
-      if (report) setPhoneSearchReport(report);
-      if (cause instanceof ExpiredSession) showError(report ? new ExpiredSession(`${cause.message}\n\n${report}`) : cause);
+      if (report) recordDiagnostic(report);
+      if (cause instanceof ExpiredSession) showError(cause);
       throw cause;
     }
   }
@@ -368,100 +402,185 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     return group || status ? [{ site, group, status }] : [];
   });
 
-  function trackProduct(link: string) {
-    setTrackingLink(link);
-    setPanel('tracking');
-    list.current?.scrollToOffset({ offset: 0, animated: true });
+  function addTracking(link: string) {
+    setDetail({ page: 'add-tracking', initialLink: link, from: tab });
+    setTab('tracking');
   }
 
-  return <><FlatList ref={list} data={products} keyExtractor={item => item.id}
-    keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}
-    refreshing={refreshing} onRefresh={async () => {
-      setRefreshing(true);
+  async function refreshPage() {
+    setRefreshing(true);
+    try {
       await Promise.all([refresh(), refreshTasks()]);
+    } finally {
       setRefreshing(false);
-    }}
-    ListHeaderComponent={<>
-      <View style={styles.masthead}>
-        <View style={styles.brand}><Image source={watcher} style={styles.menma} /><Text style={styles.title}>谷子猎手</Text></View>
-        <View style={styles.headerActions}>
-          <Action label="商品追踪" selected={panel === 'tracking'}
-            onPress={() => setPanel(value => value === 'tracking' ? null : 'tracking')} />
-          <Action label={panel === 'updates' ? '收起更新' : updateAvailable ? '发现新版' : '应用更新'}
-            accessibilityLabel="应用更新" selected={panel === 'updates'}
-            onPress={() => setPanel(value => value === 'updates' ? null : 'updates')} />
-          <Action label={panel === 'connection' ? '收起设置' : '连接设置'}
-            selected={panel === 'connection'} onPress={() => setPanel(value => value === 'connection' ? null : 'connection')} />
-        </View>
-      </View>
-      {panel === 'tracking' ? <PriceTrackingPanel session={session} link={trackingLink} setLink={setTrackingLink}
-        onError={showError} notificationsOff={!!androidNotifications && !notificationsEnabled}
-        notificationBusy={notificationBusy} enableNotifications={() => void toggleNotifications()} /> : null}
-      {panel === 'updates' ? <UpdatePanel updater={updater} /> : null}
-      {panel === 'connection' ? <View style={styles.settings}>
-        <Text style={styles.subtle}>{state ? '已验证连接 · ' : ''}{session.server}</Text>
-        <Action label="退出登录" onPress={() => onExit()} />
-      </View> : null}
-      {state && receipt ? <View style={styles.receipt}>
-        <Action label={receiptOpen ? '收起同步回执' : '查看同步回执'} onPress={() => setReceiptOpen(value => !value)} />
-        {receiptOpen ? <>
-          <Text style={styles.success}>{sites[receipt.site]}同步成功</Text>
-          <Text selectable style={styles.subtle}>
-            {new Date(receipt.receivedAt).toLocaleString('zh-CN')}{"\n"}
-            {`本页提取 ${receipt.extracted} 件\n服务端接受 ${receipt.found === null ? '未知' : `${receipt.found} 件`}`}
-            {receipt.requestId ? `\n请求 ID ${receipt.requestId}` : ''}
-          </Text>
-          {receiptSaveFailed ? <Text style={styles.warning}>这次回执暂时只能在当前会话查看。</Text> : null}
-        </> : null}
-      </View> : null}
-      {state ? <>
-        <View style={styles.mode}>
-          <View style={styles.grow}>
-            <Text style={styles.modeTitle}>{state.active ? '主动模式' : '被动模式'}</Text>
-            <Text style={styles.subtle}>{state.active ? '定时采集的新品会攒在这里，随时可以手动搜索。' : '打开 App 时实时更新「最新发现」，后台的更新会保留。'}</Text>
-            {androidNotifications && (panel !== 'tracking' || notificationsEnabled) ?
-              <Action label={notificationsEnabled ? '关闭系统通知' : '开启系统通知'} disabled={notificationBusy}
-                onPress={() => void toggleNotifications()} /> : null}
-          </View>
-          <Switch value={state.active} onValueChange={active => void act('mode', { active })} disabled={working}
-            accessibilityLabel="主动模式" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
-            thumbColor={state.active ? colors.onPrimary : colors.outline} />
-        </View>
-        {state.active ? <View style={styles.searchActions}>
-          <Action primary label={running ? '正在搜索…' : '搜索最新商品'} disabled={working || running}
+    }
+  }
+
+  let secondaryPage: ReactNode;
+  if (tab === 'search') {
+    secondaryPage = detail?.page === 'receipt' ?
+      <SyncReceipt receipt={receipt} saveFailed={receiptSaveFailed} diagnostic={searchDiagnostic} /> : <>
+        {state?.active ? <View style={styles.searchActions}>
+          <SearchButton device="search" label={running ? '正在搜索…' : '搜索最新商品'} disabled={working || running}
             onPress={() => void act('scan', {})} />
-          {phoneSearch ? <Action label="用手机搜索" disabled={working || phoneGroups.length === 0} onPress={openPhoneSearch} /> : null}
+          {phoneSearch ? <SearchButton device="phone" label="用手机搜索" disabled={working || phoneGroups.length === 0}
+            onPress={openPhoneSearch} /> : null}
+        </View> : state ? <View style={styles.panel}>
+          <PanelLink label="当前为被动模式" summary="在设置中开启主动模式，即可手动搜索" onPress={() => selectTab('settings')} />
         </View> : null}
-        {siteRows.length ? <View style={styles.siteList}>
-          {siteRows.map(row => <SiteRow key={row.site} {...row} tasksLoading={!taskGroups && !tasksError}
-            canRetry={state.active && !working} onRetry={site => void act('scan', { site })} onError={showError} />)}
+        {notice ? <Text accessibilityLiveRegion="polite" style={styles.subtle}>{notice}</Text> : null}
+        {receipt || searchDiagnostic ? <View style={styles.panel}>
+          <PanelLink label="同步回执" summary={receipt ? `${sites[receipt.site]} · ${formatDate(receipt.receivedAt)}` : '查看最近一次运行详情'}
+            onPress={() => setDetail({ page: 'receipt' })} />
         </View> : null}
-        {tasksError ? <Text accessibilityRole="alert" style={styles.error}>{tasksError}</Text> : null}
-      </> : error ? <Action label="重新连接" onPress={() => void Promise.all([refresh(), refreshTasks()])} /> : <ActivityIndicator color={colors.primary} />}
-      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-      {notice ? <Text style={styles.subtle}>{notice}</Text> : null}
-      {phoneSearchReport ? <Text selectable style={styles.subtle}>{phoneSearchReport}</Text> : null}
-      <View style={styles.section}>
-        <Text style={styles.heading}>最新发现{products.length ? ` · ${products.length}` : ''}</Text>
-        {products.length ? <Action label="全部标为已看" disabled={working}
-          onPress={() => void act('viewed', { ids: products.map(item => item.id) })} /> : null}
+        <View style={styles.sectionStack}>
+          <Text accessibilityRole="header" style={styles.heading}>搜索任务</Text>
+          {siteRows.length ? <View style={styles.sectionStack}>
+            {siteRows.map(row => <SiteRow key={row.site} {...row} tasksLoading={!taskGroups && !tasksError}
+              canRetry={state?.active === true && !working} onRetry={site => void act('scan', { site })} onError={showError} />)}
+          </View> : taskGroups ? <Text style={styles.subtle}>暂无搜索任务。</Text> : null}
+          {tasksError ? <Text accessibilityRole="alert" style={styles.error}>{tasksError}</Text> :
+            !taskGroups ? <ActivityIndicator color={colors.primary} /> : null}
+        </View>
+      </>;
+  } else if (tab === 'tracking') {
+    secondaryPage = <PriceTrackingPanel session={session} initialLink={detail?.page === 'add-tracking' ? detail.initialLink : undefined}
+      onAdded={() => setDetail(current => current === detail ? null : current)} onError={showError} />;
+  } else if (tab === 'settings') {
+    if (detail?.page === 'updates') secondaryPage = <UpdatePanel updater={updater} />;
+    else if (detail?.page === 'connection') secondaryPage = <View style={styles.paddedPanel}>
+      <Text style={styles.siteName}>{state ? '已验证连接' : '服务地址'}</Text>
+      <Text selectable style={styles.subtle}>{session.server}</Text>
+      <View style={styles.inlineActions}><Action label="退出登录" onPress={() => onExit()} /></View>
+    </View>;
+    else secondaryPage = <>
+      <View style={styles.sectionStack}>
+        <Text accessibilityRole="header" style={styles.heading}>运行与通知</Text>
+        <View style={styles.panel}>
+          <View style={styles.settingRow}>
+            <View style={styles.grow}>
+              <Text style={styles.siteName}>主动模式</Text>
+              <Text style={styles.subtle}>{state?.active ? '可以手动搜索，定时采集照常运行。' :
+                state ? '当前为被动模式，发现会自动更新。' : '正在读取运行模式…'}</Text>
+            </View>
+            <Switch value={state?.active === true} onValueChange={active => void act('mode', { active })} disabled={working || !state}
+              accessibilityLabel="主动模式" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
+              thumbColor={state?.active ? colors.onPrimary : colors.outline} />
+          </View>
+          {androidNotifications ? <View style={[styles.settingRow, styles.divider]}>
+            <View style={styles.grow}>
+              <Text style={styles.siteName}>系统通知</Text>
+              <Text style={styles.subtle}>接收新商品和追踪变动提醒。</Text>
+            </View>
+            <Switch value={notificationsEnabled} onValueChange={() => void toggleNotifications()} disabled={notificationBusy}
+              accessibilityLabel="系统通知" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
+              thumbColor={notificationsEnabled ? colors.onPrimary : colors.outline} />
+          </View> : null}
+        </View>
       </View>
-    </>}
-    renderItem={({ item }) => <ProductRow item={item} onError={showError} onTrack={trackProduct} />}
-    ListEmptyComponent={<View style={styles.empty}><Image source={waiting} style={styles.menma} />
-      <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的商品动态。'}</Text></View>}
-  />
+      <View style={styles.sectionStack}>
+        <Text accessibilityRole="header" style={styles.heading}>应用与连接</Text>
+        <View style={styles.panel}>
+          <PanelLink label="连接设置" summary={state ? '已验证连接' : session.server} onPress={() => setDetail({ page: 'connection' })} />
+          <View style={styles.divider} />
+          <PanelLink label="应用更新" summary={updateAvailable ? '有可用更新' : update.version} onPress={() => setDetail({ page: 'updates' })} />
+        </View>
+      </View>
+    </>;
+  }
+
+  const feedback = error ? <View>
+    <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+    {!state ? <Action label="重新连接" onPress={() => void refreshPage()} /> : null}
+  </View> : !state && tab === 'discoveries' ? <ActivityIndicator color={colors.primary} /> : null;
+
+  return <>
+    <View style={styles.screenHeader}>
+      {detail ? <Pressable accessibilityRole="button" accessibilityLabel="返回"
+        onPress={goBack} style={({ pressed }) => [styles.back, pressed && styles.selected]}>
+        <Text aria-hidden style={styles.backArrow}>‹</Text>
+      </Pressable> : null}
+      {tab === 'discoveries' ? <Image source={watcher} style={styles.headerAvatar} /> : null}
+      <Text accessibilityRole="header" style={[styles.title, styles.grow]}>{detail ? detailTitles[detail.page] : tabTitles[tab]}</Text>
+      {tab === 'tracking' && !detail ? <Action label="添加追踪" selected onPress={() => addTracking('')} /> : null}
+    </View>
+    {tab === 'discoveries' ? <FlatList data={products} keyExtractor={item => item.id}
+      keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}
+      refreshing={refreshing} onRefresh={refreshPage}
+      ListHeaderComponent={<>
+        <View style={styles.discoveryHeader}>
+          <View style={styles.discoveryTitle}>
+            <Text accessibilityRole="header" style={styles.heading}>最新发现</Text>
+            {products.length ? <Text accessibilityLabel={`${products.length} 件未看商品`} style={styles.countPill}>
+              {products.length}
+            </Text> : null}
+          </View>
+          {products.length ? <Action label="全部标为已看" disabled={working}
+            onPress={() => void act('viewed', { ids: products.map(item => item.id) })} /> : null}
+        </View>
+        {feedback}
+      </>}
+      renderItem={({ item }) => <ProductRow item={item} onError={showError} onTrack={addTracking} />}
+      ListEmptyComponent={state ? <View style={styles.empty}><Image source={waiting} style={styles.menma} />
+        <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的商品动态。'}</Text></View> : undefined}
+    /> : <ScrollView ref={scroll} style={styles.loading} keyboardShouldPersistTaps="handled"
+      contentContainerStyle={[styles.page, styles.screenStack]}
+      refreshControl={tab === 'search' && !detail ? <RefreshControl refreshing={refreshing} onRefresh={refreshPage} /> : undefined}>
+      {feedback}
+      {secondaryPage}
+    </ScrollView>}
+    {!detail ? <DashboardTabs current={tab} onChange={selectTab} /> : null}
     {phoneSearch && phoneSelection ? <PhoneSearchDialog groups={phoneSelection} active={state?.active === true}
       browser={phoneSearch} onExtract={searchOnPhone} onClose={closePhoneSearch} /> : null}
   </>;
 }
 
-function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff, notificationBusy, enableNotifications }: {
-  session: Session; link: string; setLink: (value: string) => void; onError: (cause: unknown) => void;
-  notificationsOff: boolean; notificationBusy: boolean; enableNotifications: () => void;
+function formatDate(value: string) {
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+}
+
+function SyncReceipt({ receipt, saveFailed, diagnostic }: {
+  receipt?: PhoneSearchReceipt; saveFailed: boolean; diagnostic?: SearchDiagnostic;
+}) {
+  const styles = useStyles();
+  const [expanded, setExpanded] = useState(false);
+  return <>
+    {receipt ? <View style={styles.paddedPanel}>
+      <Text style={styles.success}>同步成功</Text>
+      <Text style={styles.heading}>{sites[receipt.site]}</Text>
+      <Text style={styles.subtle}>{formatDate(receipt.receivedAt)}</Text>
+      <View style={styles.receiptMetrics}>
+        <View style={styles.metric}><Text style={styles.siteCount}>本页提取</Text>
+          <Text style={styles.heading}>{receipt.extracted} 件</Text></View>
+        <View style={styles.metric}><Text style={styles.siteCount}>服务端接受</Text>
+          <Text style={styles.heading}>{receipt.found === null ? '未知' : `${receipt.found} 件`}</Text></View>
+      </View>
+      {saveFailed ? <Text style={styles.warning}>这次回执暂时只能在当前会话查看。</Text> : null}
+    </View> : <Text style={styles.subtle}>还没有成功的同步回执。</Text>}
+    {receipt?.requestId || diagnostic ? <View style={styles.panel}>
+      <Pressable accessibilityRole="button" aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
+        style={({ pressed }) => [styles.settingRow, pressed && styles.selected]}>
+        <Text style={[styles.siteName, styles.grow]}>运行诊断</Text>
+        <Text aria-hidden style={styles.actionText}>{expanded ? '收起' : '展开'}</Text>
+      </Pressable>
+      {expanded ? <View style={[styles.diagnostic, styles.divider]}>
+        {receipt?.requestId ? <Text selectable style={styles.siteCount}>回执请求 ID {receipt.requestId}</Text> : null}
+        {diagnostic ? <>
+          <Text style={styles.siteName}>{sites[diagnostic.site]} · {diagnostic.keyword}</Text>
+          <Text selectable style={styles.subtle}>{diagnostic.text}</Text>
+        </> : null}
+      </View> : null}
+    </View> : null}
+  </>;
+}
+
+function PriceTrackingPanel({ session, initialLink, onAdded, onError }: {
+  session: Session; initialLink?: string; onAdded: () => void;
+  onError: (cause: unknown) => void;
 }) {
   const styles = useStyles();
   const [tracks, setTracks] = useState<PriceTrack[] | null>(null);
+  const [link, setLink] = useState(initialLink ?? '');
   const [newInterval, setNewInterval] = useState('');
   const [expandedSites, setExpandedSites] = useState<Partial<Record<Site, boolean>>>({});
   const [editing, setEditing] = useState<{ id: string; minutes: string } | null>(null);
@@ -480,6 +599,14 @@ function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff,
       return listings ? [{ site, listings }] : [];
     });
   }, [tracks]);
+
+  useEffect(() => {
+    if (initialLink !== undefined) {
+      setLink(initialLink);
+      setNewInterval('');
+      setError('');
+    }
+  }, [initialLink]);
 
   const reportError = useCallback((cause: unknown) => {
     if (cause instanceof ExpiredSession) onError(cause);
@@ -534,8 +661,7 @@ function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff,
   async function addLink() {
     if (!link.trim() || intervalMinutes === null) return;
     if (await change('price-tracks', { url: link.trim(), intervalMinutes }, '已开始追踪。')) {
-      setLink('');
-      setNewInterval('');
+      onAdded();
     }
   }
 
@@ -557,9 +683,8 @@ function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff,
       <Pressable accessibilityRole="link" style={styles.trackListing}
         onPress={() => openListing(track.url, onError)}>
         <Text style={styles.productName} numberOfLines={2}>{track.name}</Text>
-        {!track.appAlerts ? <Text style={styles.siteCount}>已有单品监控</Text> : null}
         <Text style={styles.price}>{track.price
-          ? `${track.site === 'Yahoo' ? '当前价' : '最近价格'} ${track.price}`
+          ? `${track.site === 'Yahoo' ? '当前价' : '最近价格'} ${listingPrice(track.site, track.price)}`
           : track.readError || track.status === 'invalid' || track.status === 'sold_out' ? '暂无可用价格' : '等待读取价格'}</Text>
         {track.status === 'sold_out' ? <Text style={styles.warning}>{unavailableLabel(track.site)}</Text> : null}
         {track.status === 'on_sale' ? <Text style={styles.success}>{track.site === 'Yahoo' ? '竞拍中' : '在售'}</Text> : null}
@@ -581,20 +706,17 @@ function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff,
           <Action label="保存间隔" disabled={busy || editedMinutes === null} onPress={() => void saveInterval()} />
         </View>
       </View> : <View style={styles.trackActions}>
-        {track.appAlerts ? <>
-          <Action label="调整频率" accessibilityLabel={`调整 ${track.name} 的检查间隔`} disabled={busy}
-            onPress={() => editInterval(track)} />
-          <Action label="停止追踪" disabled={busy} onPress={() => Alert.alert('停止追踪？', track.name, [
-            { text: '返回', style: 'cancel' },
-            { text: '停止追踪', style: 'destructive', onPress: () => void change('price-tracks/remove', { id: track.id }, '已停止追踪。') },
-          ])} />
-        </> : <Action label="改用 App 追踪" disabled={busy}
-          onPress={() => void change('price-tracks', { url: track.url }, '已开始追踪。')} />}
+        <Action label="调整频率" accessibilityLabel={`调整 ${track.name} 的检查间隔`} disabled={busy}
+          onPress={() => editInterval(track)} />
+        <Action label="停止追踪" disabled={busy} onPress={() => Alert.alert('停止追踪？', track.name, [
+          { text: '返回', style: 'cancel' },
+          { text: '停止追踪', style: 'destructive', onPress: () => void change('price-tracks/remove', { id: track.id }, '已停止追踪。') },
+        ])} />
       </View>}
     </View>;
   }
 
-  return <View style={styles.trackingPanel}>
+  if (initialLink !== undefined) return <View style={styles.paddedPanel}>
     <Text style={styles.label}>商品链接</Text>
     <FormInput value={link} onChangeText={setLink} autoCapitalize="none" autoCorrect={false} keyboardType="url"
       placeholder="https://" accessibilityLabel="商品链接" onSubmitEditing={() => void addLink()} editable={!busy} />
@@ -605,28 +727,31 @@ function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff,
     {intervalMinutes === null ? <Text accessibilityRole="alert" style={styles.error}>请输入至少 1 分钟的整数。</Text> :
       <Text style={styles.subtle}>默认日拍 2 分钟，其他站点 5 分钟。</Text>}
     <Action label="开始追踪" primary disabled={busy || !link.trim() || intervalMinutes === null} onPress={() => void addLink()} />
-    {notificationsOff ? <Action label="开启系统通知" disabled={notificationBusy} onPress={enableNotifications} /> : null}
+    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+  </View>;
+
+  return <View style={styles.sectionStack}>
     {error || loadError ? <Text accessibilityRole="alert" style={styles.error}>{error || loadError}</Text> : null}
     {message ? <Text accessibilityLiveRegion="polite" style={styles.success}>{message}</Text> : null}
     {tracks === null ? loadError ?
-      <Action label="重试" onPress={() => void reload()} /> : <ActivityIndicator /> :
-      tracks.length === 0 ? <Text style={styles.subtle}>暂无追踪商品。</Text> : null}
-    {groups.length > 0 ? <View style={styles.siteList}>
-      {groups.map(({ site, listings }) => {
-        const expanded = expandedSites[site] ?? (groups.length === 1);
-        const count = `${listings.length} 件追踪商品`;
-        return <View key={site} style={styles.siteGroup}>
-          <Pressable accessibilityRole="button" aria-expanded={expanded} accessibilityLabel={`${sites[site]}，${count}`}
-            onPress={() => setExpandedSites(previous => ({ ...previous, [site]: !expanded }))}
-            style={({ pressed }) => [styles.siteToggle, pressed && styles.selected]}>
-            <Text style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
-            <Text style={[styles.grow, styles.siteName]}>{sites[site]}</Text>
-            <Text style={styles.siteCount}>{count}</Text>
-          </Pressable>
-          {expanded ? <View style={styles.taskList}>{listings.map(renderTrack)}</View> : null}
-        </View>;
-      })}
-    </View> : null}
+      <Action label="重试" onPress={() => void reload()} /> : <ActivityIndicator /> : tracks.length ? null :
+      <View style={styles.paddedPanel}><Text style={styles.siteName}>暂无追踪商品</Text>
+        <Text style={styles.subtle}>在发现页挑选商品，或添加商品详情链接。</Text>
+      </View>}
+    {groups.map(({ site, listings }) => {
+      const expanded = expandedSites[site] ?? (groups.length === 1);
+      const count = `${listings.length} 件追踪商品`;
+      return <View key={site} style={styles.panel}>
+        <Pressable accessibilityRole="button" aria-expanded={expanded} accessibilityLabel={`${sites[site]}，${count}`}
+          onPress={() => setExpandedSites(previous => ({ ...previous, [site]: !expanded }))}
+          style={({ pressed }) => [styles.siteToggle, pressed && styles.selected]}>
+          <Text aria-hidden style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
+          <Text style={[styles.grow, styles.siteName]}>{sites[site]}</Text>
+          <Text style={styles.siteCount}>{count}</Text>
+        </Pressable>
+        {expanded ? <View style={styles.taskList}>{listings.map(renderTrack)}</View> : null}
+      </View>;
+    })}
   </View>;
 }
 
@@ -646,18 +771,18 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
   const name = sites[site];
   const successRate = successRateLabel(group?.yesterdaySuccessRate);
   const phoneSearchTime = group ? lastPhoneSearchLabel(group.lastPhoneSearchAt) : '';
-  return <View style={styles.siteGroup}>
+  return <View style={styles.panel}>
     <View style={styles.siteRow}>
       <Pressable accessibilityRole="button"
         accessibilityLabel={`${name}${successRate ? `，${successRate}` : ''}，${count} 个定时任务${group?.adultModeSupported ? '，支持成人模式' : ''}${phoneSearchTime ? `，${phoneSearchTime}` : ''}`}
         aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
-        style={({ pressed }) => [styles.siteToggle, pressed && styles.selected]}>
-        <Text style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
+        style={({ pressed }) => [styles.siteToggle, styles.searchSiteToggle, pressed && styles.selected]}>
+        <Text aria-hidden style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
         <View style={styles.grow}>
-          <Text style={styles.siteName}>{name}
-            {successRate ? <Text style={styles.successRate}>{` · ${successRate}`}</Text> : null}
-          </Text>
-          {group?.adultModeSupported ? <Text style={styles.adultMode}>支持成人模式</Text> : null}
+          <Text style={styles.siteName}>{name}</Text>
+          {successRate || group?.adultModeSupported ? <Text style={styles.siteCount}>
+            {[successRate, group?.adultModeSupported ? '支持成人模式' : ''].filter(Boolean).join(' · ')}
+          </Text> : null}
           {phoneSearchTime ? <Text style={styles.siteCount}>{phoneSearchTime}</Text> : null}
           {status?.error ? <Text style={styles.siteError}>{status.error}</Text> : null}
         </View>
@@ -725,31 +850,51 @@ function unavailableLabel(site: Site) {
   return '已售出';
 }
 
+function listingPrice(site: Site, price: string) {
+  return site === 'Yahoo' && /^\d+$/.test(price) ? `日元 ¥${Number(price).toLocaleString('ja-JP')}` : price;
+}
+
+function ProductThumbnail({ uri }: { uri: string }) {
+  const styles = useStyles();
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  return <View style={styles.thumbnail}>
+    {status !== 'loaded' ? <Text style={styles.siteCount}>暂无图</Text> : null}
+    {status !== 'failed' && /^https?:\/\/[^\s]+$/i.test(uri) ?
+      <Image source={{ uri }} style={[styles.thumbnailImage, status !== 'loaded' && styles.hiddenImage]}
+        resizeMode="cover" onLoad={() => setStatus('loaded')} onError={() => setStatus('failed')} /> : null}
+  </View>;
+}
+
 function ProductRow({ item, onError, onTrack }: {
   item: Product; onError: (cause: unknown) => void; onTrack: (link: string) => void;
 }) {
   const styles = useStyles();
-  const [badImage, setBadImage] = useState(false);
+  const { fontScale } = useWindowDimensions();
   const canOpen = /^https?:\/\/[^\s]+$/i.test(item.url);
+  const price = listingPrice(item.site, item.price);
+  const actionSpace = Math.max(space[64] + space[8], typography.labelMedium.fontSize * 2 * fontScale + space[32]);
   return <View style={styles.productCard}>
     <Pressable style={({ pressed }) => [styles.product, pressed && styles.productPressed]} disabled={!canOpen} accessibilityRole="link"
       onPress={() => openListing(item.url, onError)}>
-      {item.image && !badImage && /^https?:\/\//i.test(item.image) ?
-        <Image source={{ uri: item.image }} style={styles.thumbnail} resizeMode="cover" onError={() => setBadImage(true)} /> :
-        <View style={[styles.thumbnail, styles.noImage]}><Text style={styles.siteCount}>暂无图</Text></View>}
-      <View style={styles.grow}>
-        <Text style={styles.siteCount}>{sites[item.site]}{item.priceChange ? ' · 价格变动' : ''}
+      <ProductThumbnail key={item.image} uri={item.image} />
+      <View style={[styles.grow, styles.productCopy]}>
+        <Text numberOfLines={1} style={styles.siteCount}>{item.site === 'Yahoo' ? 'Yahoo! 日拍' : sites[item.site]}
+          {item.priceChange ? ' · 价格变动' : ''}
           {item.availabilityChange === 'restocked'
             ? <Text style={styles.success}>{item.site === 'Yahoo' ? ' · 恢复竞拍' : ' · 补货'}</Text>
             : item.sold ? <Text style={styles.warning}>{` · ${unavailableLabel(item.site)}`}</Text> : null}
         </Text>
-        <Text style={styles.productName} numberOfLines={2}>{item.name}</Text>
-        {item.price ? <Text style={styles.price}>{item.price}</Text> : null}
+        <Text style={[styles.productName, { minHeight: typography.titleSmall.lineHeight * 2 * fontScale }]}
+          numberOfLines={2}>{item.name}</Text>
+        <View style={[styles.productMeta, item.trackable && { paddingRight: actionSpace }]}>
+          <Text numberOfLines={1} style={price ? styles.price : styles.siteCount}>{price || '暂无价格'}</Text>
+        </View>
       </View>
     </Pressable>
-    {item.trackable ? <View style={styles.productActions}>
-      <Action label="追踪商品" accessibilityLabel={`追踪 ${item.name}`} onPress={() => onTrack(item.url)} />
-    </View> : null}
+    {item.trackable ? <Pressable accessibilityRole="button" accessibilityLabel={`追踪 ${item.name}`}
+      onPress={() => onTrack(item.url)} style={styles.productTrack}>
+      {({ pressed }) => <Text style={[styles.trackChip, pressed && styles.productPressed]}>追踪</Text>}
+    </Pressable> : null}
   </View>;
 }
 
@@ -757,19 +902,33 @@ function createStyles(colors: CornflowerColors) {
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.surface },
     loading: { flex: 1 },
-    page: { width: '100%', maxWidth: 620, alignSelf: 'center', paddingHorizontal: space[20], paddingTop: space[12], paddingBottom: space[32] },
+    page: { width: '100%', maxWidth: 620, alignSelf: 'center', paddingHorizontal: space[16], paddingTop: space[8], paddingBottom: space[24] },
     login: { gap: space[8], paddingTop: space[40] },
-    masthead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingVertical: space[12] },
-    headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space[4], marginLeft: 'auto' },
+    screenHeader: { width: '100%', maxWidth: 620, alignSelf: 'center', minHeight: space[64], gap: space[8],
+      flexDirection: 'row', alignItems: 'center', paddingHorizontal: space[16], paddingVertical: space[8] },
+    screenStack: { gap: space[20] },
+    sectionStack: { gap: space[8] },
     brand: { flexDirection: 'row', alignItems: 'center', gap: space[8] },
     menma: { width: space[48], height: space[48], resizeMode: 'contain' },
-    settings: { gap: space[8], padding: space[12], borderRadius: corner.medium, backgroundColor: colors.surfaceContainerLow },
-    trackingPanel: { gap: space[8], padding: space[12], borderRadius: corner.large, backgroundColor: colors.surfaceContainerLow },
-    trackRow: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant },
-    trackListing: { gap: space[4], paddingTop: space[8] },
+    headerAvatar: { width: space[40], height: space[40], resizeMode: 'contain' },
+    back: { width: space[48], minHeight: space[48], alignItems: 'center', justifyContent: 'center', borderRadius: corner.full,
+      marginLeft: -space[8] },
+    backArrow: { ...typography.headlineMedium, color: colors.primary, includeFontPadding: false },
+    panel: { borderRadius: corner.large, borderWidth: 1, borderColor: colors.outlineVariant,
+      backgroundColor: colors.surfaceContainerLow, overflow: 'hidden' },
+    paddedPanel: { gap: space[8], padding: space[16], borderRadius: corner.large, borderWidth: 1,
+      borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLow },
+    settingRow: { minHeight: space[64], flexDirection: 'row', alignItems: 'center', gap: space[12], padding: space[16] },
+    divider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant },
+    inlineActions: { alignItems: 'flex-start' },
+    trackRow: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant, paddingTop: space[12] },
+    trackListing: { gap: space[4] },
     trackActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end' },
     intervalEditor: { gap: space[4] },
-    receipt: { alignItems: 'flex-start', paddingBottom: space[8] },
+    receiptMetrics: { flexDirection: 'row', gap: space[8], marginTop: space[8] },
+    metric: { flex: 1, minWidth: 0, gap: space[4], padding: space[12],
+      borderRadius: corner.medium, backgroundColor: colors.surfaceContainer },
+    diagnostic: { gap: space[8], padding: space[16], backgroundColor: colors.surfaceContainerLowest },
     title: { ...typography.headlineMedium, color: colors.onSurface },
     heading: { ...typography.titleLarge, color: colors.onSurface },
     label: { ...typography.labelLarge, color: colors.onSurface, marginTop: space[8] },
@@ -781,11 +940,6 @@ function createStyles(colors: CornflowerColors) {
       borderColor: colors.primary, borderWidth: 2, paddingHorizontal: space[16] - 1,
       ...(Platform.OS === 'web' ? { outlineColor: colors.primary, outlineStyle: 'solid' as const, outlineWidth: 0 } : {}),
     },
-    mode: {
-      flexDirection: 'row', alignItems: 'center', gap: space[12], backgroundColor: colors.surfaceContainer,
-      borderRadius: corner.large, padding: space[16], marginVertical: space[12],
-    },
-    modeTitle: { ...typography.titleMedium, color: colors.onSurface, marginBottom: space[4] },
     subtle: { ...typography.bodyMedium, color: colors.onSurfaceVariant },
     grow: { flex: 1, minWidth: 0 },
     action: {
@@ -794,14 +948,10 @@ function createStyles(colors: CornflowerColors) {
     },
     actionText: { ...typography.labelLarge, color: colors.primary },
     selected: { backgroundColor: colors.primaryContainer },
-    searchActions: { gap: space[4] },
-    siteList: {
-      borderRadius: corner.medium, borderColor: colors.outlineVariant, borderWidth: 1,
-      backgroundColor: colors.surfaceContainerLow, marginTop: space[12], overflow: 'hidden',
-    },
-    siteGroup: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant },
+    searchActions: { flexDirection: 'row', gap: space[12] },
     siteRow: { flexDirection: 'row', alignItems: 'center', paddingRight: space[4] },
     siteToggle: { flex: 1, minHeight: space[48], flexDirection: 'row', alignItems: 'center', gap: space[8], paddingHorizontal: space[12], paddingVertical: space[8] },
+    searchSiteToggle: { minHeight: space[64], paddingVertical: space[12] },
     siteName: { ...typography.titleSmall, color: colors.onSurface },
     siteCount: { ...typography.bodySmall, color: colors.onSurfaceVariant },
     successRate: { ...typography.bodySmall, color: colors.onSurfaceVariant },
@@ -816,18 +966,29 @@ function createStyles(colors: CornflowerColors) {
     },
     keyword: { ...typography.labelLarge, color: colors.onSurface },
     taskPlaceholder: { ...typography.bodyMedium, color: colors.onSurfaceVariant, paddingVertical: space[12] },
-    section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: space[48], marginTop: space[8] },
+    discoveryHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
+      minHeight: space[48], gap: space[4], marginBottom: space[8] },
+    discoveryTitle: { flexDirection: 'row', alignItems: 'center', gap: space[8] },
+    countPill: { ...typography.labelMedium, paddingHorizontal: space[8], paddingVertical: space[4], minWidth: space[24],
+      borderRadius: corner.full, textAlign: 'center', color: colors.onPrimaryContainer, backgroundColor: colors.primaryContainer },
     productCard: {
-      backgroundColor: colors.surfaceContainerLow, borderRadius: corner.medium, borderWidth: 1,
+      backgroundColor: colors.surfaceContainerLowest, borderRadius: corner.large, borderWidth: 1,
       borderColor: colors.outlineVariant, marginBottom: space[8], overflow: 'hidden',
     },
-    product: { flexDirection: 'row', gap: space[12], alignItems: 'center', padding: space[8] },
-    productActions: { alignItems: 'flex-end' },
+    product: { flexDirection: 'row', gap: space[12], alignItems: 'center', padding: space[12] },
+    productCopy: { gap: space[4] },
+    productMeta: { minHeight: space[40], justifyContent: 'center' },
+    productTrack: { position: 'absolute', right: space[12], bottom: space[8], minHeight: space[48], minWidth: space[48],
+      justifyContent: 'center', alignItems: 'center' },
+    trackChip: { ...typography.labelMedium, color: colors.onPrimaryContainer, backgroundColor: colors.primaryContainer,
+      borderRadius: corner.full, paddingHorizontal: space[12], paddingVertical: space[4], overflow: 'hidden' },
     productPressed: { backgroundColor: colors.surfaceContainerHigh },
-    thumbnail: { width: 76, height: 76, borderRadius: corner.small, backgroundColor: colors.surfaceContainerHighest },
-    noImage: { alignItems: 'center', justifyContent: 'center' },
-    productName: { ...typography.titleSmall, color: colors.onSurface, marginTop: space[4] },
-    price: { ...typography.titleMedium, color: colors.primary, marginTop: space[4] },
+    thumbnail: { width: space[80], height: space[80], borderRadius: corner.medium, backgroundColor: colors.surfaceContainerHighest,
+      alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+    thumbnailImage: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },
+    hiddenImage: { opacity: 0 },
+    productName: { ...typography.titleSmall, color: colors.onSurface, includeFontPadding: false },
+    price: { ...typography.titleMedium, color: colors.primary, includeFontPadding: false },
     error: { ...typography.bodyMedium, color: colors.error, marginTop: space[8] },
     empty: { alignItems: 'center', gap: space[4], paddingVertical: space[24] },
   });

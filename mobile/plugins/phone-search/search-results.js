@@ -1,5 +1,6 @@
 ((maxResultChars, sample, site = 'SURUGAYA') => {
-  const readinessOnly = sample?.kind === 'search-readiness';
+  const taskSearch = sample?.kind === 'search-readiness';
+  const readinessOnly = taskSearch && sample.includeResults !== true;
   const yahooAccountCheck = sample?.kind === 'yahoo-account-readiness';
   const report = {};
   const reply = (status, payload) => JSON.stringify(readinessOnly || yahooAccountCheck ? { status } : { status, report, payload });
@@ -64,7 +65,8 @@
   function visibleAuctionPrice(link, label) {
     for (const row of link?.querySelectorAll('p') ?? []) {
       if (visible(row) && row.firstElementChild?.textContent.trim() === label) {
-        return auctionNumber(row.textContent.trim().slice(label.length), '円');
+        const amount = row.textContent.trim().slice(label.length).normalize('NFKC').replace(/\s*\(\s*税込\s*\)$/, '');
+        return auctionNumber(amount, '円');
       }
     }
     return '';
@@ -1102,7 +1104,7 @@
     report.visibleVerificationMarkers = markers.filter(visible).length;
     if (report.verificationTitle || markers.length) return reply('verification');
     if (yahooAccountCheck) return yahooAccountReadiness();
-    if (readinessOnly) {
+    if (taskSearch) {
       if (site === 'XIANYU' && [...document.querySelectorAll('#nc_1_wrapper')].some(visible)) return reply('verification');
       if (signInRequired(sample.requiresYahooLogin === true)) return reply('login');
       if (!sample.matchesTask) return reply('sample-page-changed');
@@ -1110,13 +1112,9 @@
     }
     if (sample?.kind === 'page-layout') return setSearchLayout(sample.desktop === true);
     if (sample?.kind === 'yahoo-result-state') return site === 'YAHOO' ? inspectYahooResult(sample) : reply('sample-miss');
-    if (sample?.kind === 'yahoo-capture') {
-      if (signInRequired(sample.requiresYahooLogin === true)) return reply('login');
-      return site === 'YAHOO' ? readYahoo(sample) : reply('sample-miss');
-    }
     if (sample?.kind === 'xianyu-title-lengths') return site === 'XIANYU' ? readXianyu(true) : reply('sample-miss');
-    if (sample && !readinessOnly) return sampleStructure(sample);
-    if (site === 'YAHOO') return readinessOnly ? readYahoo(sample) : reply('yahoo-applied-task-condition');
+    if (sample && !taskSearch) return sampleStructure(sample);
+    if (site === 'YAHOO') return taskSearch ? readYahoo(sample) : reply('yahoo-applied-task-condition');
     if (site === 'MERCARI') return readMercari();
     if (site === 'MANDARAKE') return readMandarake();
     if (site === 'YAHOO_FLEAMARKET') return readFleamarket();

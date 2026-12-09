@@ -56,7 +56,7 @@ func priceTrackSchedule(minutes int) (string, error) {
 	return spec, nil
 }
 
-// TrackPrice adds a listing or switches its existing single-item watch to App alerts.
+// TrackPrice adds a listing to App tracking or updates its existing App interval.
 func (s *Service) TrackPrice(ctx context.Context, owner, link string, intervalMinutes *int) error {
 	target, err := market.ParseDetailLink(link)
 	if err != nil {
@@ -98,22 +98,13 @@ func (s *Service) TrackPrice(ctx context.Context, owner, link string, intervalMi
 	if err != nil || existing.Owner != owner || before.DetailSite != target.DetailSite || before.GoodID != target.GoodID {
 		return problem.TaskNotFound
 	}
-	if before.TrackPrice && intervalMinutes == nil {
+	if !before.TrackPrice {
+		return problem.DuplicateTask
+	}
+	if intervalMinutes == nil {
 		return nil
 	}
-	if before.TrackPrice {
-		return s.changePriceTrackSchedule(ctx, j, existing, schedule)
-	}
-	w.ID = id
-	parsed, _, err := prepare(&w)
-	if err != nil {
-		return err
-	}
-	if err := s.updateWatcher(ctx, j, w, parsed); err != nil {
-		return err
-	}
-	go s.run(s.ctx, j, j.generation)
-	return nil
+	return s.changePriceTrackSchedule(ctx, j, existing, schedule)
 }
 
 func (s *Service) SetPriceTrackInterval(ctx context.Context, owner, id string, minutes int) error {
@@ -121,6 +112,18 @@ func (s *Service) SetPriceTrackInterval(ctx context.Context, owner, id string, m
 	if err != nil {
 		return err
 	}
+	return s.withPriceTrack(ctx, owner, id, func(j *job, w model.Watcher) error {
+		return s.changePriceTrackSchedule(ctx, j, w, spec)
+	})
+}
+
+func (s *Service) RemovePriceTrack(ctx context.Context, owner, id string) error {
+	return s.withPriceTrack(ctx, owner, id, func(j *job, _ model.Watcher) error {
+		return s.remove(ctx, j, owner)
+	})
+}
+
+func (s *Service) withPriceTrack(ctx context.Context, owner, id string, change func(*job, model.Watcher) error) error {
 	if id == "" {
 		return problem.InvalidRequest
 	}
@@ -144,7 +147,7 @@ func (s *Service) SetPriceTrackInterval(ctx context.Context, owner, id string, m
 	if err != nil || !condition.TrackPrice {
 		return problem.TaskNotFound
 	}
-	return s.changePriceTrackSchedule(ctx, j, w, spec)
+	return change(j, w)
 }
 
 func (s *Service) changePriceTrackSchedule(ctx context.Context, j *job, w model.Watcher, spec string) error {

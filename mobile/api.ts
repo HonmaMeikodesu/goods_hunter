@@ -68,7 +68,6 @@ export type PriceTrack = {
   name: string;
   price: string;
   status: string;
-  appAlerts: boolean;
   intervalMinutes?: number;
   checkedAt?: string;
   readError?: string;
