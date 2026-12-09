@@ -9,11 +9,13 @@ module.exports = config => {
     const app = mod.modResults.manifest.application[0];
     app.activity ??= [];
     const theme = '@style/GoodsHunterPhoneSearchTheme';
-    const current = app.activity.find(activity => activity.$['android:name'] === '.PhoneSearchActivity');
-    if (current) current.$['android:theme'] = theme;
-    else app.activity.push({ $: {
-      'android:name': '.PhoneSearchActivity', 'android:exported': 'false', 'android:theme': theme,
-    } });
+    for (const name of ['.PhoneSearchActivity', '.PhoneSearchCheckActivity']) {
+      const current = app.activity.find(activity => activity.$['android:name'] === name);
+      if (current) current.$['android:theme'] = theme;
+      else app.activity.push({ $: {
+        'android:name': name, 'android:exported': 'false', 'android:theme': theme,
+      } });
+    }
     return mod;
   });
   config = withMainApplication(config, mod => {
@@ -31,7 +33,9 @@ module.exports = config => {
     const assets = path.join(main, 'assets');
     await mkdir(destination, { recursive: true });
     await mkdir(assets, { recursive: true });
-    await copyFile(path.join(source, 'PhoneSearch.kt'), path.join(destination, 'PhoneSearch.kt'));
+    for (const name of ['PhoneSearch.kt', 'PhoneSearchCheck.kt']) {
+      await copyFile(path.join(source, name), path.join(destination, name));
+    }
     await copyFile(path.join(source, 'search-results.js'), path.join(assets, 'search-results.js'));
     return mod;
   }]);

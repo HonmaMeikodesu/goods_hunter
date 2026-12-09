@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -28,6 +29,8 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.ReadableType
 import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.uimanager.ViewManager
@@ -39,22 +42,29 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 private const val REQUEST_PHONE_SEARCH = 7416
+private const val REQUEST_PHONE_PREPARATION = 7417
+private const val REQUEST_PHONE_CHECK = 7418
 private const val MAX_SEARCH_URL_CHARS = 4096
-private const val MAX_RESULT_CHARS = 150_000
+internal const val MAX_RESULT_CHARS = 150_000
 private const val MAX_EXTRACTION_REPLY_CHARS = MAX_RESULT_CHARS * 2 + 2048
 private const val MAX_DIAGNOSTIC_REPLY_CHARS = 8192
 private const val MAX_LINK_DIAGNOSTICS = 6
 private const val SEARCH_URL = "searchUrl"
+private const val PREPARE_SEARCH = "prepareSearch"
+internal const val SEARCH_URLS = "searchUrls"
+internal const val SEARCH_CHECKS = "searchChecks"
+internal const val REQUIRE_YAHOO_LOGIN = "requiresYahooLogin"
+internal const val MAX_PHONE_CHECK_PAGES = 32
 private const val PAGE_URL = "pageUrl"
 private const val ITEMS = "items"
 private const val DIAGNOSTIC_REPORT = "diagnosticReport"
 private const val MODULE_NAME = "GoodsHunterPhoneSearch"
 
-private enum class SearchAddressField(val label: String) {
+internal enum class SearchAddressField(val label: String) {
   SCHEME("协议"), USER_INFO("用户信息"), PORT("端口"), HOST("主机"), PATH("规范化路径"),
 }
 
-private enum class PhoneSite(
+internal enum class PhoneSite(
   val displayName: String,
   val searchHost: String,
   val searchPath: String,
@@ -198,10 +208,46 @@ private fun safeAddressValue(site: PhoneSite, url: Uri, field: SearchAddressFiel
   } ?: "缺省"
 }
 
-private fun phoneSite(url: String): PhoneSite? {
+internal fun phoneSite(url: String): PhoneSite? {
   if (url.length > MAX_SEARCH_URL_CHARS) return null
   val uri = Uri.parse(url)
   return PhoneSite.entries.firstOrNull { it.searchPage(uri) }
+}
+
+internal fun PhoneSite.isSignInPage(url: Uri): Boolean {
+  if (this == PhoneSite.YAHOO) return yahooSignInPage(url, continuing = true)
+  if (!allowedPage(url)) return false
+  return when (this) {
+    PhoneSite.YAHOO_FLEAMARKET -> yahooSignInPage(url, continuing = false)
+    PhoneSite.XIANYU -> url.host == "passport.goofish.com" ||
+      (url.host == searchHost && (url.path == "/login" || url.path?.startsWith("/login/") == true))
+    else -> false
+  }
+}
+
+internal fun phoneTaskPage(site: PhoneSite, url: String): String =
+  if (site == PhoneSite.YAHOO) yahooTaskPageTarget(Uri.parse(url)) ?: url else url
+
+internal fun matchesPhoneTask(site: PhoneSite, startURL: String, url: String): Boolean {
+  if (url.length > MAX_SEARCH_URL_CHARS) return false
+  val current = Uri.parse(url)
+  val expected = Uri.parse(startURL)
+  yahooAlternatePath(site, current)?.let { return yahooAlternateMismatch(expected, current, it) == null }
+  if (!site.searchPage(current)) return false
+  return sameSearchPath(expected, current) &&
+    site.searchDefaults.keys.none { searchMismatch(site, expected, current, it) != null }
+}
+
+@Suppress("SetJavaScriptEnabled")
+internal fun WebView.configurePhoneSearchSettings() {
+  settings.apply {
+    javaScriptEnabled = true
+    domStorageEnabled = true
+    allowFileAccess = false
+    allowContentAccess = false
+    displayZoomControls = false
+    mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+  }
 }
 
 private val knownSortValues = setOf(
@@ -308,7 +354,7 @@ private fun yahooTaskPageTarget(expected: Uri): String? {
   }
 }
 
-private fun yahooExpectedConditions(startURL: String): JSONObject {
+internal fun yahooExpectedConditions(startURL: String): JSONObject {
   val expected = yahooQuery(Uri.parse(startURL)).orEmpty()
   return JSONObject().apply {
     for (key in listOf("p", "va", "s1", "o1")) put(key, expected[key])
@@ -689,6 +735,7 @@ private fun searchCheckReport(site: PhoneSite, startURL: String, pageURL: String
 
 private val extractionFailures = mapOf(
   "verification" to "检测到验证标记",
+  "login" to "请先完成站点登录，再回到任务搜索页",
   "no-cards" to "未匹配到可见商品卡片",
   "too-many-cards" to "可见商品卡片超过上限",
   "invalid-cards" to "商品名称或详情链接无效",
@@ -823,26 +870,38 @@ private fun structureSummary(report: JSONObject): String = buildString {
 private fun decodeScriptText(raw: String?): String? =
   raw?.let { runCatching { JSONTokener(it).nextValue() as? String }.getOrNull() }
 
-private fun decodeDiagnosticReply(raw: String?): JSONObject? =
+internal fun decodeDiagnosticReply(raw: String?): JSONObject? =
   decodeScriptText(raw)?.takeIf { it.length <= MAX_DIAGNOSTIC_REPLY_CHARS }
     ?.let { runCatching { JSONObject(it) }.getOrNull() }
 
 @ReactModule(name = MODULE_NAME)
 class PhoneSearchModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
-  private val pending = AtomicReference<Promise?>(null)
+  private data class Pending(val requestCode: Int, val promise: Promise)
+  private val pending = AtomicReference<Pending?>(null)
   private val listener = object : BaseActivityEventListener() {
     override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
-      if (requestCode != REQUEST_PHONE_SEARCH) return
-      val promise = pending.getAndSet(null) ?: return
-      if (resultCode != Activity.RESULT_OK || data == null) {
+      val operation = pending.get() ?: return
+      if (requestCode != operation.requestCode || !pending.compareAndSet(operation, null)) return
+      val promise = operation.promise
+      if (resultCode != Activity.RESULT_OK) {
         promise.resolve(null)
         return
       }
-      promise.resolve(Arguments.createMap().apply {
-        putString(PAGE_URL, data.getStringExtra(PAGE_URL))
-        putString(ITEMS, data.getStringExtra(ITEMS))
-        putString(DIAGNOSTIC_REPORT, data.getStringExtra(DIAGNOSTIC_REPORT))
-      })
+      when (requestCode) {
+        REQUEST_PHONE_PREPARATION -> promise.resolve(true)
+        REQUEST_PHONE_CHECK -> {
+          val checks = data?.getStringArrayListExtra(SEARCH_CHECKS)
+          if (checks == null) promise.reject("phone_search_result", "网页检查结果缺失。")
+          else promise.resolve(Arguments.createArray().apply { checks.forEach(::pushString) })
+        }
+        REQUEST_PHONE_SEARCH -> promise.resolve(data?.let {
+          Arguments.createMap().apply {
+            putString(PAGE_URL, it.getStringExtra(PAGE_URL))
+            putString(ITEMS, it.getStringExtra(ITEMS))
+            putString(DIAGNOSTIC_REPORT, it.getStringExtra(DIAGNOSTIC_REPORT))
+          }
+        })
+      }
     }
   }
 
@@ -851,25 +910,62 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
   override fun getName() = MODULE_NAME
 
   @ReactMethod
-  fun search(url: String, promise: Promise) {
-    val site = phoneSite(url)
-    if (site == null) {
+  fun search(url: String, requiresYahooLogin: Boolean, promise: Promise) =
+    openPage(url, false, requiresYahooLogin, promise)
+
+  @ReactMethod
+  fun prepare(url: String, promise: Promise) = openPage(url, true, false, promise)
+
+  @ReactMethod
+  fun check(pages: ReadableArray, promise: Promise) {
+    if (pages.size() !in 1..MAX_PHONE_CHECK_PAGES) {
+      promise.reject("phone_search_url", "网页检查任务无效。")
+      return
+    }
+    val urls = ArrayList<String>(pages.size())
+    val loginRequired = BooleanArray(pages.size())
+    for (index in 0 until pages.size()) {
+      val page = if (pages.getType(index) == ReadableType.Map) pages.getMap(index) else null
+      if (page == null || !page.hasKey("url") || page.getType("url") != ReadableType.String ||
+          !page.hasKey(REQUIRE_YAHOO_LOGIN) || page.getType(REQUIRE_YAHOO_LOGIN) != ReadableType.Boolean) {
+        promise.reject("phone_search_url", "网页检查任务无效。")
+        return
+      }
+      urls.add(page.getString("url")?.takeIf { it.length <= MAX_SEARCH_URL_CHARS }.orEmpty())
+      loginRequired[index] = page.getBoolean(REQUIRE_YAHOO_LOGIN)
+    }
+    launch(REQUEST_PHONE_CHECK, promise) { activity ->
+      Intent(activity, PhoneSearchCheckActivity::class.java)
+        .putStringArrayListExtra(SEARCH_URLS, urls)
+        .putExtra(REQUIRE_YAHOO_LOGIN, loginRequired)
+    }
+  }
+
+  private fun openPage(url: String, prepare: Boolean, requiresYahooLogin: Boolean, promise: Promise) {
+    if (phoneSite(url) == null) {
       promise.reject("phone_search_url", "搜索链接无效。")
       return
     }
+    launch(if (prepare) REQUEST_PHONE_PREPARATION else REQUEST_PHONE_SEARCH, promise) { activity ->
+      Intent(activity, PhoneSearchActivity::class.java).putExtra(SEARCH_URL, url)
+        .putExtra(PREPARE_SEARCH, prepare).putExtra(REQUIRE_YAHOO_LOGIN, requiresYahooLogin)
+    }
+  }
+
+  private fun launch(requestCode: Int, promise: Promise, target: (Activity) -> Intent) {
     UiThreadUtil.runOnUiThread {
       val activity = context.currentActivity
-      if (activity == null || !pending.compareAndSet(null, promise)) {
+      val operation = Pending(requestCode, promise)
+      if (activity == null || !pending.compareAndSet(null, operation)) {
         promise.reject("phone_search_unavailable", "暂时无法打开手机搜索。")
         return@runOnUiThread
       }
       try {
-        val intent = Intent(activity, PhoneSearchActivity::class.java).putExtra(SEARCH_URL, url)
         @Suppress("DEPRECATION")
-        activity.startActivityForResult(intent, REQUEST_PHONE_SEARCH)
+        activity.startActivityForResult(target(activity), requestCode)
       } catch (error: RuntimeException) {
-        pending.compareAndSet(promise, null)
-        promise.reject("phone_search_start", "无法打开${site.displayName}搜索页。", error)
+        pending.compareAndSet(operation, null)
+        promise.reject("phone_search_start", "无法打开手机搜索页。", error)
       }
     }
   }
@@ -908,6 +1004,7 @@ class PhoneSearchActivity : Activity() {
   private lateinit var startURL: String
   private lateinit var site: PhoneSite
   private lateinit var script: String
+  private val preparing get() = intent.getBooleanExtra(PREPARE_SEARCH, false)
   private var desktopMode = true
   private val pageModeKey get() = "desktop-${site.name}"
   private var layoutPage: String? = null
@@ -964,8 +1061,14 @@ class PhoneSearchActivity : Activity() {
       }
     })
     extract = Button(this).apply {
-      text = "提取本页"
-      setOnClickListener { capture() }
+      text = if (preparing) "完成并复检" else "提取本页"
+      setOnClickListener {
+        if (preparing) {
+          CookieManager.getInstance().flush()
+          setResult(RESULT_OK)
+          finish()
+        } else capture()
+      }
     }
     actions.addView(extract)
     pageMode = Button(this).apply { setOnClickListener { choosePageMode() } }
@@ -1028,8 +1131,7 @@ class PhoneSearchActivity : Activity() {
     loadSearchPage(taskPageURL())
   }
 
-  private fun taskPageURL(): String =
-    if (site == PhoneSite.YAHOO) yahooTaskPageTarget(Uri.parse(startURL)) ?: startURL else startURL
+  private fun taskPageURL() = phoneTaskPage(site, startURL)
 
   private fun choosePageMode() {
     AlertDialog.Builder(this)
@@ -1101,16 +1203,8 @@ class PhoneSearchActivity : Activity() {
     searchCheck.visibility = View.VISIBLE
   }
 
-  @Suppress("SetJavaScriptEnabled")
   private fun configureBrowser() {
-    browser.settings.apply {
-      javaScriptEnabled = true
-      domStorageEnabled = true
-      allowFileAccess = false
-      allowContentAccess = false
-      displayZoomControls = false
-      mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-    }
+    browser.configurePhoneSearchSettings()
     browser.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         if (!request.isForMainFrame) return false
@@ -1169,7 +1263,8 @@ class PhoneSearchActivity : Activity() {
           if (yahooBlockedNavigation != null) return
           val page = Uri.parse(url)
           if (yahooSignInPage(page, yahooSigningIn)) {
-            message.text = "请在 Yahoo 网页内完成登录和追加认证。返回原任务后可以提取。"
+            message.text = if (preparing) "请在 Yahoo 网页内完成登录和追加认证，再点「完成并复检」。"
+              else "请在 Yahoo 网页内完成登录和追加认证。返回原任务后可以提取。"
             return
           }
           if (yahooSigningIn && yahooAuctionReturn(page)) {
@@ -1183,6 +1278,10 @@ class PhoneSearchActivity : Activity() {
           }
           if (matchesSavedSearch(url)) yahooReturnRetried = false
         }
+        if (preparing && !matchesSavedSearch(url)) {
+          message.text = "完成网页登录或验证后，点「完成并复检」。"
+          return
+        }
         if (!yahooProbeOnly && !matchesSavedSearch(url)) {
           showPageMismatch(url)
           return
@@ -1193,10 +1292,10 @@ class PhoneSearchActivity : Activity() {
         }
         addressReport = searchCheckReport(site, startURL, url)
         searchCheck.visibility = View.VISIBLE
-        message.text = if (yahooProbeOnly) {
-          "当前页面仅供诊断。点「只读诊断」查看结果，关闭后可重新打开原任务。"
-        } else {
-          "可先完成网页验证或登录。看到搜索结果后，点「提取本页」。"
+        message.text = when {
+          yahooProbeOnly -> "当前页面仅供诊断。点「只读诊断」查看结果，关闭后可重新打开原任务。"
+          preparing -> "完成网页登录或验证后，点「完成并复检」。"
+          else -> "看到搜索结果后，点「提取本页」。"
         }
       }
 
@@ -1488,14 +1587,7 @@ class PhoneSearchActivity : Activity() {
     }
   }
 
-  private fun matchesSavedSearch(url: String): Boolean {
-    if (url.length > MAX_SEARCH_URL_CHARS) return false
-    val current = Uri.parse(url)
-    val expected = Uri.parse(startURL)
-    yahooAlternatePath(site, current)?.let { return yahooAlternateMismatch(expected, current, it) == null }
-    if (!site.searchPage(current)) return false
-    return sameSearchPath(expected, current) && site.searchDefaults.keys.none { searchMismatch(site, expected, current, it) != null }
-  }
+  private fun matchesSavedSearch(url: String) = matchesPhoneTask(site, startURL, url)
 
   private fun recordExtractionFailure(outcome: String, report: JSONObject? = null) {
     latestExtraction = "${extractionSummary(outcome, report)}\n上传　未发起"
@@ -1529,7 +1621,8 @@ class PhoneSearchActivity : Activity() {
     message.text = "正在读取商品…"
     val generation = navigation
     val sample = if (site == PhoneSite.YAHOO) JSONObject().put("kind", "yahoo-capture")
-      .put("url", url).put("expected", yahooExpectedConditions(startURL)).toString() else "null"
+      .put("url", url).put("expected", yahooExpectedConditions(startURL))
+      .put(REQUIRE_YAHOO_LOGIN, intent.getBooleanExtra(REQUIRE_YAHOO_LOGIN, false)).toString() else "null"
     try {
       browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
         if (isFinishing || isDestroyed || navigation != generation) return@evaluateJavascript

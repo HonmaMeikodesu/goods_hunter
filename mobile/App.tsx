@@ -7,29 +7,34 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { setBackgroundColorAsync } from 'expo-system-ui';
 import {
-  cornflowerColors, cornflowerCorner as corner, cornflowerDisabled, cornflowerSpace as space, cornflowerState,
+  cornflowerColors, cornflowerCorner as corner, cornflowerSpace as space,
   cornflowerType as typography, type CornflowerColors,
 } from './design/menma/native';
 import { CornflowerProvider, useCornflower } from './design/menma/react-native';
+import { Action } from './action';
 import {
   ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch, waitForDiscoveries,
-  type ActiveState, type PriceTrack, type Product, type SearchTask, type Session, type Site, type SiteStatus, type SiteTasks,
+  type ActiveState, type PriceTrack, type Product, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
+import {
+  phoneSearchGroups, taskAdultLabel, type PhoneSearchBrowser, type PhoneSearchChoice, type PhoneSearchGroup,
+} from './phone-search-batch';
+import { PhoneSearchDialog } from './phone-search-dialog';
 import { createSessionUpdater } from './software-update';
 import { UpdatePanel } from './update-panel';
 
 const watcher = require('./assets/menma/watch.png');
 const waiting = require('./assets/menma/waiting.png');
-type PhoneSearchResult = { pageUrl: string; items: string; diagnosticReport?: string };
-const phoneSearch: { search(url: string): Promise<PhoneSearchResult | null> } | undefined =
-  Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
+const nativePhoneSearch = Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
+const phoneSearch: PhoneSearchBrowser | undefined =
+  typeof nativePhoneSearch?.check === 'function' && typeof nativePhoneSearch.prepare === 'function' &&
+  typeof nativePhoneSearch.search === 'function' ? nativePhoneSearch : undefined;
 const androidNotifications: {
   start(server: string, token: string): Promise<void>;
   resume(server: string, token: string): Promise<boolean>;
   stop(): Promise<void>;
 } | undefined = Platform.OS === 'android' ? NativeModules.GoodsHunterDiscoveryNotifications : undefined;
 const taskRoute = phoneSearch ? 'tasks?' + Object.keys(sites).map(site => 'phoneSearch=' + site).join('&') : 'tasks';
-const disabledContainerAlpha = Math.round(cornflowerDisabled.containerOpacity * 255).toString(16).padStart(2, '0');
 
 export default function App() {
   return <CornflowerProvider><AppContent /></CornflowerProvider>;
@@ -138,6 +143,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [phoneSearchReport, setPhoneSearchReport] = useState('');
+  const [phoneSelection, setPhoneSelection] = useState<PhoneSearchGroup[] | null>(null);
   const [receipt, setReceipt] = useState(session.phoneSearchReceipt);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [receiptSaveFailed, setReceiptSaveFailed] = useState(false);
@@ -149,10 +155,13 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const refreshID = useRef(0);
   const tasksRequestID = useRef(0);
   const busy = useRef(false);
+  const activeMode = useRef(false);
+  activeMode.current = state?.active === true;
   const exit = useRef(onExit);
   exit.current = onExit;
   const running = state?.sites.some(site => site.running) ?? false;
   const updateAvailable = update.apk !== null || update.status === 'ready';
+  const phoneGroups = useMemo(() => phoneSearchGroups(taskGroups ?? []), [taskGroups]);
 
   const showError = useCallback((cause: unknown) => {
     if (cause instanceof ExpiredSession) exit.current(cause.message);
@@ -304,24 +313,36 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     }
   }
 
-  async function searchOnPhone(site: Site, task: SearchTask) {
-    if (busy.current || !state?.active || !task.searchUrl || !phoneSearch) return;
+  function openPhoneSearch() {
+    if (busy.current || !activeMode.current || !phoneSearch || !phoneGroups.length) return;
     busy.current = true;
     setWorking(true);
     setNotice('');
     setError('');
     setPhoneSearchReport('');
+    setPhoneSelection(phoneGroups);
+  }
+
+  function closePhoneSearch() {
+    setPhoneSelection(null);
+    busy.current = false;
+    setWorking(false);
+  }
+
+  async function searchOnPhone(task: PhoneSearchChoice) {
+    if (!phoneSearch || !activeMode.current) throw new Error('请切回主动模式后重试。');
+    setPhoneSearchReport('');
     let diagnosticReport: string | undefined;
     let uploadStarted = false;
     try {
-      const result = await phoneSearch.search(task.searchUrl);
-      if (!result) return;
+      const result = await phoneSearch.search(task.url, task.requiresYahooLogin);
+      if (!result) return null;
       diagnosticReport = result.diagnosticReport;
       const items: unknown = JSON.parse(result.items);
       if (!Array.isArray(items)) throw new Error('手机搜索返回的商品列表无法读取。');
       uploadStarted = true;
       if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
-      const nextReceipt = await submitPhoneSearch(session, site, { taskId: task.id, pageUrl: result.pageUrl, items });
+      const nextReceipt = await submitPhoneSearch(session, task.site, { taskId: task.id, pageUrl: result.pageUrl, items });
       if (diagnosticReport) setPhoneSearchReport(`${diagnosticReport}\n上传　服务端已确认`);
       setReceipt(nextReceipt);
       setReceiptOpen(true);
@@ -332,13 +353,12 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         setReceiptSaveFailed(true);
       }
       await Promise.all([refresh(), refreshTasks()]);
+      return nextReceipt;
     } catch (cause) {
       const report = diagnosticReport && `${diagnosticReport}\n上传　${uploadStarted ? '已发起，未取得成功回执' : '未发起'}`;
       if (report) setPhoneSearchReport(report);
-      showError(report && cause instanceof ExpiredSession ? new ExpiredSession(`${cause.message}\n\n${report}`) : cause);
-    } finally {
-      busy.current = false;
-      setWorking(false);
+      if (cause instanceof ExpiredSession) showError(report ? new ExpiredSession(`${cause.message}\n\n${report}`) : cause);
+      throw cause;
     }
   }
 
@@ -354,7 +374,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     list.current?.scrollToOffset({ offset: 0, animated: true });
   }
 
-  return <FlatList ref={list} data={products} keyExtractor={item => item.id}
+  return <><FlatList ref={list} data={products} keyExtractor={item => item.id}
     keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}
     refreshing={refreshing} onRefresh={async () => {
       setRefreshing(true);
@@ -407,12 +427,14 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
             accessibilityLabel="主动模式" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
             thumbColor={state.active ? colors.onPrimary : colors.outline} />
         </View>
-        {state.active ? <Action primary label={running ? '正在搜索…' : '搜索最新商品'} disabled={working || running}
-          onPress={() => void act('scan', {})} /> : null}
+        {state.active ? <View style={styles.searchActions}>
+          <Action primary label={running ? '正在搜索…' : '搜索最新商品'} disabled={working || running}
+            onPress={() => void act('scan', {})} />
+          {phoneSearch ? <Action label="用手机搜索" disabled={working || phoneGroups.length === 0} onPress={openPhoneSearch} /> : null}
+        </View> : null}
         {siteRows.length ? <View style={styles.siteList}>
           {siteRows.map(row => <SiteRow key={row.site} {...row} tasksLoading={!taskGroups && !tasksError}
-            canRetry={state.active && !working} onRetry={site => void act('scan', { site })} onError={showError}
-            onPhoneSearch={state.active && phoneSearch ? task => void searchOnPhone(row.site, task) : undefined} working={working} />)}
+            canRetry={state.active && !working} onRetry={site => void act('scan', { site })} onError={showError} />)}
         </View> : null}
         {tasksError ? <Text accessibilityRole="alert" style={styles.error}>{tasksError}</Text> : null}
       </> : error ? <Action label="重新连接" onPress={() => void Promise.all([refresh(), refreshTasks()])} /> : <ActivityIndicator color={colors.primary} />}
@@ -428,7 +450,10 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     renderItem={({ item }) => <ProductRow item={item} onError={showError} onTrack={trackProduct} />}
     ListEmptyComponent={<View style={styles.empty}><Image source={waiting} style={styles.menma} />
       <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的商品动态。'}</Text></View>}
-  />;
+  />
+    {phoneSearch && phoneSelection ? <PhoneSearchDialog groups={phoneSelection} active={state?.active === true}
+      browser={phoneSearch} onExtract={searchOnPhone} onClose={closePhoneSearch} /> : null}
+  </>;
 }
 
 function PriceTrackingPanel({ session, link, setLink, onError, notificationsOff, notificationBusy, enableNotifications }: {
@@ -611,10 +636,9 @@ function readIntervalMinutes(value: string) {
   return /^\d+$/.test(text) && Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null;
 }
 
-function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError, onPhoneSearch, working }: {
+function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError }: {
   site: Site; group?: SiteTasks; status?: SiteStatus; tasksLoading: boolean; canRetry: boolean;
   onRetry: (site: Site) => void; onError: (cause: unknown) => void;
-  onPhoneSearch?: (task: SearchTask) => void; working: boolean;
 }) {
   const styles = useStyles();
   const [expanded, setExpanded] = useState(false);
@@ -649,8 +673,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
         const keyword = task.keyword || '任务关键词不可用';
         const taskSuccessRate = successRateLabel(task.yesterdaySuccessRate);
         const url = task.searchUrl;
-        let adultLabel = task.includesAdultCategory ? '含成人分类' : '';
-        if (task.adultMode) adultLabel = task.adultOnly ? '仅成人' : '成人模式';
+        const adultLabel = taskAdultLabel(task);
         return <View key={task.id} style={styles.taskRow}>
           <View style={styles.grow}>
             <Text style={styles.keyword}>{keyword}
@@ -660,15 +683,13 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
             {task.phoneSearch || task.lastPhoneSearchAt
               ? <Text style={styles.siteCount}>{lastPhoneSearchLabel(task.lastPhoneSearchAt)}</Text> : null}
           </View>
-          {url && /^https:\/\/[^\s]+$/i.test(url) ? <View style={styles.taskActions}>
-            {task.phoneSearch && onPhoneSearch ? <Action label="用手机搜索" disabled={working}
-              accessibilityLabel={`用手机搜索 ${keyword}`} onPress={() => onPhoneSearch(task)} /> : null}
+          {url && /^https:\/\/[^\s]+$/i.test(url) ?
             <Pressable accessibilityRole="link" accessibilityLabel={`在${name}搜索 ${keyword}`}
               onPress={() => void Linking.openURL(url).catch(() => onError(new Error('无法打开站点搜索页。')))}
               style={({ pressed }) => [styles.action, pressed && styles.selected]}>
               <Text style={styles.actionText}>去原站搜索 ↗</Text>
             </Pressable>
-          </View> : null}
+            : null}
         </View>;
       }) : <Text style={styles.taskPlaceholder}>{tasksLoading ? '正在读取定时任务…' : '暂无可显示的定时任务'}</Text>}
     </View> : null}
@@ -732,21 +753,6 @@ function ProductRow({ item, onError, onTrack }: {
   </View>;
 }
 
-function Action({ label, onPress, disabled, primary, selected, accessibilityLabel }: {
-  label: string; onPress: () => void; disabled?: boolean; primary?: boolean; selected?: boolean; accessibilityLabel?: string;
-}) {
-  const { colors } = useCornflower();
-  const styles = useStyles();
-  const foreground = primary ? colors.onBrand : selected ? colors.onPrimaryContainer : colors.primary;
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled, selected }}
-    disabled={disabled} onPress={onPress} style={[styles.action, selected && styles.selected, primary && styles.primary, disabled && styles.disabled]}>
-    {({ pressed }) => <>
-      {pressed ? <View pointerEvents="none" style={[styles.pressLayer, { backgroundColor: foreground }]} /> : null}
-      <Text style={[styles.actionText, { color: foreground }, disabled && styles.disabledText]}>{label}</Text>
-    </>}
-  </Pressable>;
-}
-
 function createStyles(colors: CornflowerColors) {
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.surface },
@@ -787,11 +793,8 @@ function createStyles(colors: CornflowerColors) {
       borderRadius: corner.full, paddingHorizontal: space[12],
     },
     actionText: { ...typography.labelLarge, color: colors.primary },
-    primary: { backgroundColor: colors.brand, borderWidth: 1, borderColor: colors.brandOutline, marginTop: space[4] },
     selected: { backgroundColor: colors.primaryContainer },
-    pressLayer: { ...StyleSheet.absoluteFill, opacity: cornflowerState.pressedStateLayerOpacity },
-    disabled: { backgroundColor: `${colors.onSurface}${disabledContainerAlpha}`, borderColor: 'transparent' },
-    disabledText: { color: colors.onSurface, opacity: cornflowerDisabled.contentOpacity },
+    searchActions: { gap: space[4] },
     siteList: {
       borderRadius: corner.medium, borderColor: colors.outlineVariant, borderWidth: 1,
       backgroundColor: colors.surfaceContainerLow, marginTop: space[12], overflow: 'hidden',
@@ -811,7 +814,6 @@ function createStyles(colors: CornflowerColors) {
       flexDirection: 'row', alignItems: 'center', minHeight: space[48], gap: space[8], paddingVertical: space[4],
       borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant,
     },
-    taskActions: { alignItems: 'flex-end' },
     keyword: { ...typography.labelLarge, color: colors.onSurface },
     taskPlaceholder: { ...typography.bodyMedium, color: colors.onSurfaceVariant, paddingVertical: space[12] },
     section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: space[48], marginTop: space[8] },

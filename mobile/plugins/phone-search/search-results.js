@@ -1,6 +1,8 @@
 ((maxResultChars, sample, site = 'SURUGAYA') => {
+  const readinessOnly = sample?.kind === 'search-readiness';
+  const yahooAccountCheck = sample?.kind === 'yahoo-account-readiness';
   const report = {};
-  const reply = (status, payload) => JSON.stringify({ status, report, payload });
+  const reply = (status, payload) => JSON.stringify(readinessOnly || yahooAccountCheck ? { status } : { status, report, payload });
   const encode = (items, yahooApplied = false) => {
     const payload = JSON.stringify({ pageUrl: location.href, items });
     report.payloadChars = payload.length;
@@ -72,6 +74,48 @@
   const yahooNoticeSelector = '.Result__body .Products .Notice, .Result__body p, main p, main h2, [role=main] p';
   const yahooExactEmpty = '条件に一致する商品は見つかりませんでした';
   const yahooPartialKeyword = '一致する商品はありません。キーワードの一部を利用した結果を表示しています';
+  const surugayaNotices = '#search_header .hit, #search_result > p, #search_result > h2, #search_result > .notice';
+  const mercariNotices = 'main p, main h2, main h3, [data-testid="search-no-results"], #item-grid p';
+  const mercariEmpty = ['該当する商品が見つかりませんでした', '該当する商品がありません', '該当する商品はありません'];
+  const mandarakeNotices = '.list_nav__count, .entry p, .entry h2, .entry .notice';
+  const mandarakeEmpty = ['検索結果0', '検索結果0件', '該当する商品がありません', '該当する商品はありません'];
+
+  function signInRequired(requiresYahooLogin = false) {
+    if (site === 'XIANYU') {
+      if ([...document.querySelectorAll('iframe[src*="passport.goofish.com/"]')].some(visible)) return true;
+      const prompts = document.querySelectorAll('[role="dialog"] h2, [role="dialog"] p, main h1, main h2, main p, ' +
+        '[class*="login-modal"] h2, [class*="login-modal"] p');
+      return [...prompts].some(node => visible(node) && /^(?:请先登录|登录后(?:才能)?(?:继续|搜索|查看)|扫码登录)/
+        .test(normalize(node.textContent)));
+    }
+    if (site !== 'YAHOO') return false;
+    const prompts = document.querySelectorAll('.Result__body .Notice, main h1, main h2, main > p, ' +
+      '[role="dialog"] h2, [role="dialog"] p, form[action^="https://login.yahoo.co.jp/"]');
+    if ([...prompts].some(node => visible(node) && (node.tagName === 'FORM' ||
+      /ログイン(?:が必要|してください|して(?:から|ご利用|検索))|ログイン後(?:に|、)|年齢確認(?:が必要|を行|してください)/.test(normalize(node.textContent))))) return true;
+    return requiresYahooLogin && [...document.querySelectorAll('header a[href], [role="banner"] a[href]')].some(link => {
+      if (!visible(link) || !/^ログイン(?:する)?$/.test(normalize(link.textContent))) return false;
+      const target = pageAddress(link.getAttribute('href'));
+      return target?.origin === 'https://login.yahoo.co.jp' && target.pathname === '/config/login';
+    });
+  }
+
+  function yahooAccountReadiness() {
+    if (site !== 'YAHOO') return reply('sample-miss');
+    const page = pageAddress(location.href);
+    if (page?.origin !== 'https://auctions.yahoo.co.jp' ||
+        !['/my', '/my/', '/user/jp/show/mystatus'].includes(page.pathname)) return reply('sample-miss');
+    if (signInRequired(true)) return reply('login');
+    if (document.readyState !== 'complete') return reply('sample-loading');
+    const signedIn = [...document.querySelectorAll('a[href]')].some(link => {
+      if (!visible(link)) return false;
+      const target = pageAddress(link.getAttribute('href'));
+      return (target?.origin === page.origin && target.pathname === '/my/bidding') ||
+        (target?.origin === 'https://login.yahoo.co.jp' && (target.pathname === '/config/logout' ||
+          (target.pathname === '/config/login' && target.searchParams.get('.logout') === '1')));
+    });
+    return reply(signedIn ? 'ready' : 'auth-unconfirmed');
+  }
 
   function yahooResultCards() {
     let candidates = [...document.querySelectorAll(yahooTitles)].filter(title =>
@@ -700,8 +744,7 @@
   function readMercari() {
     const candidates = [...document.querySelectorAll(mercariSearchLinks)];
     report.resultContainer = candidates.length > 0 || document.querySelector('#item-grid, [data-testid="search-item-grid"]') !== null;
-    if (verifiedEmpty('main p, main h2, main h3, [data-testid="search-no-results"], #item-grid p',
-      ['該当する商品が見つかりませんでした', '該当する商品がありません', '該当する商品はありません'])) return encode([]);
+    if (verifiedEmpty(mercariNotices, mercariEmpty)) return encode([]);
     return readCards(candidates, anchor => {
       const card = anchor.closest('li[data-testid="item-cell"]') ?? anchor;
       const target = productAddress(anchor.getAttribute('href'), 'jp.mercari.com', /^\/(?:item|shops\/product)\/[A-Za-z0-9]{1,255}$/);
@@ -717,8 +760,7 @@
   function readMandarake() {
     const candidates = [...document.querySelectorAll(mandarakeCards)];
     report.resultContainer = document.querySelector('.entry .thumlarge') !== null;
-    if (verifiedEmpty('.list_nav__count, .entry p, .entry h2, .entry .notice',
-      ['検索結果0', '検索結果0件', '該当する商品がありません', '該当する商品はありません'])) return encode([]);
+    if (verifiedEmpty(mandarakeNotices, mandarakeEmpty)) return encode([]);
     report.skippedSoldOut = 0;
     report.skippedAdultConfirmation = 0;
     return readCards(candidates, card => {
@@ -821,6 +863,7 @@
     report.verificationMarkers += markers.length;
     report.visibleVerificationMarkers += visibleMarkers;
     if (visibleMarkers > 0) return reply('verification');
+    if (signInRequired()) return reply('login');
 
     const webViewRoot = document.querySelector(xianyuWebViewRoot);
     const root = webViewRoot ?? document.querySelector(xianyuLegacyRoot);
@@ -1058,20 +1101,29 @@
     report.verificationMarkers = markers.length;
     report.visibleVerificationMarkers = markers.filter(visible).length;
     if (report.verificationTitle || markers.length) return reply('verification');
+    if (yahooAccountCheck) return yahooAccountReadiness();
+    if (readinessOnly) {
+      if (site === 'XIANYU' && [...document.querySelectorAll('#nc_1_wrapper')].some(visible)) return reply('verification');
+      if (signInRequired(sample.requiresYahooLogin === true)) return reply('login');
+      if (!sample.matchesTask) return reply('sample-page-changed');
+      if (document.readyState !== 'complete') return reply('sample-loading');
+    }
     if (sample?.kind === 'page-layout') return setSearchLayout(sample.desktop === true);
     if (sample?.kind === 'yahoo-result-state') return site === 'YAHOO' ? inspectYahooResult(sample) : reply('sample-miss');
-    if (sample?.kind === 'yahoo-capture') return site === 'YAHOO' ? readYahoo(sample) : reply('sample-miss');
+    if (sample?.kind === 'yahoo-capture') {
+      if (signInRequired(sample.requiresYahooLogin === true)) return reply('login');
+      return site === 'YAHOO' ? readYahoo(sample) : reply('sample-miss');
+    }
     if (sample?.kind === 'xianyu-title-lengths') return site === 'XIANYU' ? readXianyu(true) : reply('sample-miss');
-    if (sample) return sampleStructure(sample);
-    if (site === 'YAHOO') return reply('yahoo-applied-task-condition');
+    if (sample && !readinessOnly) return sampleStructure(sample);
+    if (site === 'YAHOO') return readinessOnly ? readYahoo(sample) : reply('yahoo-applied-task-condition');
     if (site === 'MERCARI') return readMercari();
     if (site === 'MANDARAKE') return readMandarake();
     if (site === 'YAHOO_FLEAMARKET') return readFleamarket();
     if (site === 'XIANYU') return readXianyu();
 
     report.resultContainer = document.querySelector('#search_result, ' + mobileContainer) !== null;
-    const notices = document.querySelectorAll('#search_header .hit, #search_result > p, #search_result > h2, #search_result > .notice');
-    if ([...notices].some(node => visible(node) && emptyTexts.includes(normalize(node.textContent)))) {
+    if (verifiedEmpty(surugayaNotices, emptyTexts)) {
       return encode([]);
     }
     let candidates = [...document.querySelectorAll(legacyCardSelector)];
