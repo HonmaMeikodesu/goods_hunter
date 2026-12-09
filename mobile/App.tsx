@@ -23,6 +23,7 @@ import {
 import { PhoneSearchDialog } from './phone-search-dialog';
 import type { PhoneSearchReceipt } from './phone-search-receipt';
 import { createSessionUpdater } from './software-update';
+import { SwipeDelete } from './swipe-delete';
 import { UpdatePanel } from './update-panel';
 
 const watcher = require('./assets/menma/watch.png');
@@ -143,6 +144,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const update = useSyncExternalStore(updater.subscribe, updater.read, updater.read);
   const [state, setState] = useState<ActiveState | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [productWithActions, setProductWithActions] = useState<string | null>(null);
   const [taskGroups, setTaskGroups] = useState<SiteTasks[] | null>(null);
   const [tasksError, setTasksError] = useState('');
   const [error, setError] = useState('');
@@ -171,6 +173,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
 
   const selectTab = useCallback((next: DashboardTab) => {
     setDetail(null);
+    setProductWithActions(null);
     setTab(next);
   }, []);
 
@@ -323,7 +326,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     return () => { finished = true; clearTimeout(timer); };
   }, [refresh, running]);
 
-  async function act(route: string, body: object) {
+  async function act(...[route, body]: ['viewed', { ids: string[] }] | ['mode', { active: boolean }] | ['scan', { site?: Site }]) {
     if (busy.current) return;
     busy.current = true;
     setWorking(true);
@@ -333,6 +336,9 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     try {
       if (route === 'viewed') {
         await request(session, route, body);
+        const viewed = new Set(body.ids);
+        setProducts(current => current.filter(item => !viewed.has(item.id)));
+        setProductWithActions(current => current && viewed.has(current) ? null : current);
       } else {
         const next = await request<ActiveState>(session, route, body);
         setState(next);
@@ -506,7 +512,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     </View>
     {tab === 'discoveries' ? <FlatList data={products} keyExtractor={item => item.id}
       keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}
-      refreshing={refreshing} onRefresh={refreshPage}
+      refreshing={refreshing} onRefresh={refreshPage} onScrollBeginDrag={() => setProductWithActions(null)}
       ListHeaderComponent={<>
         <View style={styles.discoveryHeader}>
           <View style={styles.discoveryTitle}>
@@ -520,7 +526,10 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         </View>
         {feedback}
       </>}
-      renderItem={({ item }) => <ProductRow item={item} onError={showError} onTrack={addTracking} />}
+      renderItem={({ item }) => <ProductRow item={item} onError={showError} onTrack={addTracking}
+        actionsOpen={productWithActions === item.id} canDelete={!working}
+        onActionsChange={open => setProductWithActions(current => open ? item.id : current === item.id ? null : current)}
+        onDelete={() => void act('viewed', { ids: [item.id] })} />}
       ListEmptyComponent={state ? <View style={styles.empty}><Image source={waiting} style={styles.menma} />
         <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的商品动态。'}</Text></View> : undefined}
     /> : <ScrollView ref={scroll} style={styles.loading} keyboardShouldPersistTaps="handled"
@@ -865,37 +874,44 @@ function ProductThumbnail({ uri }: { uri: string }) {
   </View>;
 }
 
-function ProductRow({ item, onError, onTrack }: {
+function ProductRow({ item, onError, onTrack, actionsOpen, canDelete, onActionsChange, onDelete }: {
   item: Product; onError: (cause: unknown) => void; onTrack: (link: string) => void;
+  actionsOpen: boolean; canDelete: boolean; onActionsChange: (open: boolean) => void; onDelete: () => void;
 }) {
   const styles = useStyles();
   const { fontScale } = useWindowDimensions();
   const canOpen = /^https?:\/\/[^\s]+$/i.test(item.url);
   const price = listingPrice(item.site, item.price);
   const actionSpace = Math.max(space[64] + space[8], typography.labelMedium.fontSize * 2 * fontScale + space[32]);
-  return <View style={styles.productCard}>
-    <Pressable style={({ pressed }) => [styles.product, pressed && styles.productPressed]} disabled={!canOpen} accessibilityRole="link"
-      onPress={() => openListing(item.url, onError)}>
-      <ProductThumbnail key={item.image} uri={item.image} />
-      <View style={[styles.grow, styles.productCopy]}>
-        <Text numberOfLines={1} style={styles.siteCount}>{item.site === 'Yahoo' ? 'Yahoo! 日拍' : sites[item.site]}
-          {item.priceChange ? ' · 价格变动' : ''}
-          {item.availabilityChange === 'restocked'
-            ? <Text style={styles.success}>{item.site === 'Yahoo' ? ' · 恢复竞拍' : ' · 补货'}</Text>
-            : item.sold ? <Text style={styles.warning}>{` · ${unavailableLabel(item.site)}`}</Text> : null}
-        </Text>
-        <Text style={[styles.productName, { minHeight: typography.titleSmall.lineHeight * 2 * fontScale }]}
-          numberOfLines={2}>{item.name}</Text>
-        <View style={[styles.productMeta, item.trackable && { paddingRight: actionSpace }]}>
-          <Text numberOfLines={1} style={price ? styles.price : styles.siteCount}>{price || '暂无价格'}</Text>
+  return <SwipeDelete open={actionsOpen} disabled={!canDelete} label={`删除 ${item.name}`}
+    onOpenChange={onActionsChange} onDelete={onDelete}>
+    <View style={styles.productCard}>
+      <Pressable style={({ pressed }) => [styles.product, pressed && styles.productPressed]} disabled={!canOpen && !actionsOpen}
+        accessibilityRole="link"
+        accessibilityActions={canDelete ? [{ name: 'delete', label: '删除这条动态' }] : undefined}
+        onAccessibilityAction={({ nativeEvent }) => { if (canDelete && nativeEvent.actionName === 'delete') onDelete(); }}
+        onPress={() => actionsOpen ? onActionsChange(false) : openListing(item.url, onError)}>
+        <ProductThumbnail key={item.image} uri={item.image} />
+        <View style={[styles.grow, styles.productCopy]}>
+          <Text numberOfLines={1} style={styles.siteCount}>{item.site === 'Yahoo' ? 'Yahoo! 日拍' : sites[item.site]}
+            {item.priceChange ? ' · 价格变动' : ''}
+            {item.availabilityChange === 'restocked'
+              ? <Text style={styles.success}>{item.site === 'Yahoo' ? ' · 恢复竞拍' : ' · 补货'}</Text>
+              : item.sold ? <Text style={styles.warning}>{` · ${unavailableLabel(item.site)}`}</Text> : null}
+          </Text>
+          <Text style={[styles.productName, { minHeight: typography.titleSmall.lineHeight * 2 * fontScale }]}
+            numberOfLines={2}>{item.name}</Text>
+          <View style={[styles.productMeta, item.trackable && { paddingRight: actionSpace }]}>
+            <Text numberOfLines={1} style={price ? styles.price : styles.siteCount}>{price || '暂无价格'}</Text>
+          </View>
         </View>
-      </View>
-    </Pressable>
-    {item.trackable ? <Pressable accessibilityRole="button" accessibilityLabel={`追踪 ${item.name}`}
-      onPress={() => onTrack(item.url)} style={styles.productTrack}>
-      {({ pressed }) => <Text style={[styles.trackChip, pressed && styles.productPressed]}>追踪</Text>}
-    </Pressable> : null}
-  </View>;
+      </Pressable>
+      {item.trackable ? <Pressable accessibilityRole="button" accessibilityLabel={`追踪 ${item.name}`}
+        onPress={() => actionsOpen ? onActionsChange(false) : onTrack(item.url)} style={styles.productTrack}>
+        {({ pressed }) => <Text style={[styles.trackChip, pressed && styles.productPressed]}>追踪</Text>}
+      </Pressable> : null}
+    </View>
+  </SwipeDelete>;
 }
 
 function createStyles(colors: CornflowerColors) {
@@ -973,7 +989,7 @@ function createStyles(colors: CornflowerColors) {
       borderRadius: corner.full, textAlign: 'center', color: colors.onPrimaryContainer, backgroundColor: colors.primaryContainer },
     productCard: {
       backgroundColor: colors.surfaceContainerLowest, borderRadius: corner.large, borderWidth: 1,
-      borderColor: colors.outlineVariant, marginBottom: space[8], overflow: 'hidden',
+      borderColor: colors.outlineVariant, overflow: 'hidden',
     },
     product: { flexDirection: 'row', gap: space[12], alignItems: 'center', padding: space[12] },
     productCopy: { gap: space[4] },
