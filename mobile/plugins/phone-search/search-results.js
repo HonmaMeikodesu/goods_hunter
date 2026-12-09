@@ -5,7 +5,9 @@
   const report = {};
   const reply = (status, payload) => JSON.stringify(readinessOnly || yahooAccountCheck ? { status } : { status, report, payload });
   const encode = (items, yahooApplied = false) => {
-    const payload = JSON.stringify({ pageUrl: location.href, items });
+    const data = { pageUrl: location.href, items };
+    let payload = JSON.stringify(data);
+    if (yahooApplied && payload.length > maxResultChars) payload = fitYahooPhotos(data);
     report.payloadChars = payload.length;
     if (payload.length > maxResultChars) return reply('too-large');
     if (yahooApplied) report.yahooApplied = true;
@@ -35,6 +37,7 @@
   const publicPathParts = new Set(['smp', 'sp', 'mobile', 'product', 'products', 'detail', 'other', 'item', 'items',
     'goods', 'search', 'jp', 'auction', 'shops', 'order', 'detailPage']);
   const yahooAuctionHosts = new Set(['auctions.yahoo.co.jp', 'page.auctions.yahoo.co.jp']);
+  const maxYahooPhotoLength = 2048;
   const maxLinkDiagnostics = 6;
   const text = (card, selector) => card.querySelector(selector)?.textContent.trim() ?? '';
 
@@ -52,6 +55,33 @@
     if (!url || url.protocol !== 'https:' || url.port || url.username || url.password ||
         !yahooAuctionHosts.has(url.hostname) || !/^\/(?:jp\/)?auction\/[A-Za-z0-9]{1,255}$/.test(url.pathname)) return null;
     return url;
+  }
+
+  function yahooPhotoURL(...candidates) {
+    for (const candidate of candidates) {
+      if (!candidate || candidate.length > maxYahooPhotoLength) continue;
+      const url = pageAddress(candidate);
+      if (!url || url.protocol !== 'https:' || url.port || url.username || url.password ||
+          !['.yimg.jp', '.yahoo.co.jp'].some(suffix => url.hostname.endsWith(suffix))) continue;
+      url.hash = '';
+      if (url.href.length <= maxYahooPhotoLength) return url.href;
+    }
+    return '';
+  }
+
+  function fitYahooPhotos({ pageUrl, items }) {
+    const compact = items.map(item => ({ ...item, image: '' }));
+    const required = JSON.stringify({ pageUrl, items: compact });
+    if (required.length >= maxResultChars) return required;
+    let remaining = maxResultChars - required.length;
+    // All verified auction fields fit first. The optional photo URLs share the remaining budget.
+    for (const [index, { image }] of items.entries()) {
+      const size = JSON.stringify(image).length - 2;
+      if (size > remaining) continue;
+      compact[index].image = image;
+      remaining -= size;
+    }
+    return JSON.stringify({ pageUrl, items: compact });
   }
 
   function auctionNumber(value, unit = '') {
@@ -164,12 +194,12 @@
       const bidText = modern ? row?.querySelector('[aria-label="入札件数"]')?.closest('p')?.textContent :
         row?.querySelector('.Product__bidWrap .Product__bid')?.textContent;
       const photo = row?.querySelector('a[href] img');
-      const image = (modern ? '' : link?.getAttribute('data-auction-img')) ||
-        photo?.getAttribute('data-src') || photo?.currentSrc || photo?.getAttribute('src') || '';
+      const image = yahooPhotoURL(modern ? null : link?.getAttribute('data-auction-img'),
+        photo?.getAttribute('data-src'), photo?.currentSrc, photo?.getAttribute('src'));
       return { href: target ? target.origin + target.pathname : '', name, image,
         price: price || buyNow, buyNow, bidCount: auctionNumber(bidText ?? '', '件') };
     });
-    report.invalidNames = items.filter(item => !item.name).length;
+    report.invalidNames = items.filter(({ name }) => !name || (name.length > 255 && [...name].length > 255)).length;
     report.invalidLinks = items.filter(item => !item.href).length;
     report.invalidPrices = items.filter(item => !item.price).length;
     if (report.invalidNames || report.invalidLinks) return reply('invalid-cards');

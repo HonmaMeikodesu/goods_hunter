@@ -306,14 +306,15 @@ test('link diagnostics distinguish missing href, empty href, scripts and non-det
   assert.doesNotMatch(JSON.stringify(report), /Unshared|Hidden/i);
 });
 
-function yahooTitle(href = '/jp/auction/Sample123?ref=private-value', current = '１,００１円', buyNow = '1,500円', tracking = '') {
+function yahooTitle(href = '/jp/auction/Sample123?ref=private-value', current = '１,００１円', buyNow = '1,500円', tracking = '',
+  photo = { currentSrc: 'https://auc-pctr.c.yimg.jp/example.jpg', getAttribute: () => null }) {
   const rows = [['現在', current], ['即決', buyNow]].map(([label, value]) =>
     ({ ...node(label + value), firstElementChild: node(label) }));
   const attributes = new Map([['href', href], ['data-cl-params', '_cl_vmodule:aal;_cl_link:tc;' + tracking]]);
   const link = { getAttribute: key => attributes.get(key) ?? null, querySelectorAll: () => rows };
   const fields = new Map([
     ['[aria-label="入札件数"]', { closest: () => node('3件') }],
-    ['a[href] img', { currentSrc: 'https://auc-pctr.c.yimg.jp/example.jpg', getAttribute: () => null }],
+    ['a[href] img', photo],
   ]);
   const card = { querySelector: key => fields.get(key) ?? null };
   return { ...node('テスト商品'), closest: key => key === 'a' ? link : key === 'li' ? card : null };
@@ -342,6 +343,35 @@ test('Yahoo auctions accept a matching result page with tax labels on visible pr
   assert.equal(result.status, 'ready');
   const items = JSON.parse(result.payload).items;
   assert.deepEqual(items.map(({ price, buyNow }) => [price, buyNow]), [['1001', '1500'], ['1100', '2200']]);
+});
+
+test('Yahoo readiness and capture keep all auctions when photos include oversized inline previews', () => {
+  const embedded = 'data:image/png;base64,' + 'A'.repeat(150_000);
+  const preview = 'https://auc-pctr.c.yimg.jp/example.jpg?width=320';
+  const options = {
+    kind: 'search-readiness', requiresYahooLogin: true,
+    inlineScripts: [yahooNextState(yahooListing(['Sample123', 'Sample456', 'Sample789']))],
+    cards: [
+      yahooTitle('/jp/auction/Sample123', '1,001円', '', '', {
+        currentSrc: preview, getAttribute: name => name === 'data-src' ? embedded : null,
+      }),
+      yahooTitle('/jp/auction/Sample456', '1,002円', '', '', {
+        currentSrc: embedded, getAttribute: () => null,
+      }),
+      yahooTitle('/jp/auction/Sample789', '1,003円', '', '', {
+        currentSrc: 'blob:https://auctions.yahoo.co.jp/example',
+        getAttribute: name => name === 'data-src' ? preview + 'X'.repeat(2048) : preview,
+      }),
+    ],
+  };
+  assert.deepEqual(inspectYahoo(options), { status: 'ready' });
+  const capture = inspectYahoo({ ...options, includeResults: true });
+  assert.equal(capture.status, 'ready');
+  assert.equal(capture.report.yahooApplied, true);
+  const items = JSON.parse(capture.payload).items;
+  assert.deepEqual(items.map(({ href, price, image }) => [href.split('/').at(-1), price, image]), [
+    ['Sample123', '1001', preview], ['Sample456', '1002', ''], ['Sample789', '1003', preview],
+  ]);
 });
 
 test('legacy Yahoo layout reads auction title and price without including Fleamarket cards', () => {
@@ -385,7 +415,8 @@ test('Yahoo auctions do not submit invalid links or use a shipping label as the 
 function inspectYahoo({ navigation = [], resources = [], cards = [yahooTitle()], blocked = false, readyState = 'complete',
   current = yahooPageURL, sampleURL = current, structured = [], previousList, listSalt, pageData, inlineScripts = [],
   previousSortProbe, notices = [], relatedLinks = [], legacyCards = [], kind = 'yahoo-result-state', expected = yahooCaptureExpected,
-  signInPrompts = [], accountLinks = [], matchesTask = true, requiresYahooLogin = false, includeResults = false } = {}) {
+  signInPrompts = [], accountLinks = [], matchesTask = true, requiresYahooLogin = false, includeResults = false,
+  limit = 150_000 } = {}) {
   const document = {
     title: blocked ? 'Just a moment...' : 'Listings',
     readyState,
@@ -419,11 +450,49 @@ function inspectYahoo({ navigation = [], resources = [], cards = [yahooTitle()],
     document, performance, location: { href: current }, URL, pageData, getComputedStyle: () => ({ visibility: 'visible' }),
     fetch: () => { throw new Error('Read-only diagnostics must not send requests'); },
   });
-  const reply = read(150_000, sample, 'YAHOO');
+  const reply = read(limit, sample, 'YAHOO');
   const result = JSON.parse(reply);
   if (result.status !== 'ready') assert.doesNotMatch(reply, /https:|private-example|Sample123|テスト商品|pageUrl|items/);
   return result;
 }
+
+test('Yahoo drops only photos that exceed the combined payload budget', () => {
+  const image = 'https://auc-pctr.c.yimg.jp/sample.jpg?size=' + '1'.repeat(600);
+  const photo = { currentSrc: image, getAttribute: () => null };
+  const options = {
+    kind: 'search-readiness', includeResults: true,
+    inlineScripts: [yahooNextState(yahooListing(['Sample123', 'Sample456']))],
+    cards: [
+      yahooTitle('/jp/auction/Sample123', '100円', '200円', '', photo),
+      yahooTitle('/jp/auction/Sample456', '101円', '201円', '', photo),
+    ],
+  };
+  const full = JSON.parse(inspectYahoo(options).payload);
+  const expected = { ...full, items: [full.items[0], { ...full.items[1], image: '' }] };
+  const limit = JSON.stringify(expected).length;
+  assert.deepEqual(inspectYahoo({ ...options, limit, includeResults: false }), { status: 'ready' });
+  const compact = inspectYahoo({ ...options, limit });
+  assert.equal(compact.status, 'ready');
+  assert.equal(compact.report.payloadChars, limit);
+  assert.deepEqual(JSON.parse(compact.payload), expected);
+  const required = { ...full, items: full.items.map(item => ({ ...item, image: '' })) };
+  assert.equal(inspectYahoo({ ...options, limit: JSON.stringify(required).length - 1 }).status, 'too-large');
+});
+
+test('Yahoo applies the server title length limit without truncating the title', () => {
+  const options = {
+    kind: 'search-readiness', includeResults: true,
+    inlineScripts: [yahooNextState(yahooListing())],
+  };
+  const name = '🌸'.repeat(255);
+  const ready = inspectYahoo({ ...options, cards: [{ ...yahooTitle(), textContent: name }] });
+  assert.equal(ready.status, 'ready');
+  assert.equal(JSON.parse(ready.payload).items[0].name, name);
+  const invalid = inspectYahoo({ ...options, cards: [{ ...yahooTitle(), textContent: name + '花' }] });
+  assert.equal(invalid.status, 'invalid-cards');
+  assert.equal(invalid.report.invalidNames, 1);
+  assert.equal(invalid.payload, undefined);
+});
 
 test('Yahoo read-only checks distinguish document navigation from candidate requests and missing fields', () => {
   const result = inspectYahoo({
