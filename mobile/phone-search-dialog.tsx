@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Action } from './action';
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Action, ThemePressable } from './action';
 import { ExpiredSession, sites } from './api';
 import {
-  cornflowerColors, cornflowerCorner as corner, cornflowerSpace as space, cornflowerType as typography,
+  cornflowerColors, cornflowerCorner as corner, cornflowerDisabled, cornflowerSpace as space, cornflowerType as typography,
   type CornflowerColors,
 } from './design/menma/native';
 import { useCornflower } from './design/menma/react-native';
@@ -45,7 +45,7 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
   groups: PhoneSearchGroup[]; active: boolean; browser: PhoneSearchBrowser;
   onExtract: (task: PhoneSearchChoice) => Promise<PhoneSearchSync | null>; onClose: () => void;
 }) {
-  const { colors, mode } = useCornflower();
+  const { colors, mode, reducedMotion } = useCornflower();
   const styles = dialogStyles[mode];
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -172,7 +172,7 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
     });
   }
 
-  return <Modal visible transparent animationType="fade" onRequestClose={dismiss}>
+  return <Modal visible transparent animationType={reducedMotion ? 'none' : 'fade'} onRequestClose={dismiss}>
     <View style={styles.backdrop}>
       <View style={styles.dialog} accessibilityViewIsModal>
         <Text accessibilityRole="header" style={styles.title}>用手机搜索</Text>
@@ -186,10 +186,10 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
         <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
           {results ? <>
             {reviewTasks(false)}
-            {completed > 0 ? <Pressable accessibilityRole="button" aria-expanded={showCompleted}
-              onPress={() => setShowCompleted(value => !value)} style={({ pressed }) => [styles.completedToggle, pressed && styles.pressed]}>
+            {completed > 0 ? <ThemePressable accessibilityRole="button" aria-expanded={showCompleted} ink={colors.primary}
+              onPress={() => setShowCompleted(value => !value)} style={styles.completedToggle}>
               <Text style={styles.expandLabel}>{showCompleted ? '收起已同步任务' : '查看已同步任务'}</Text>
-            </Pressable> : null}
+            </ThemePressable> : null}
             {showCompleted ? reviewTasks(true) : null}
           </> : groups.map(({ site, tasks }) => {
             const count = tasks.filter(task => picked.has(task.key)).length;
@@ -199,11 +199,11 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
                 <Choice label={sites[site]} detail={`${count} / ${tasks.length} 项`}
                   checked={count === tasks.length ? true : count === 0 ? false : 'mixed'}
                   disabled={!!progress} onPress={() => toggleTasks(tasks)} />
-                <Pressable accessibilityRole="button" aria-expanded={open}
+                <ThemePressable accessibilityRole="button" aria-expanded={open} ink={colors.primary}
                   accessibilityLabel={`${open ? '收起' : '展开'}${sites[site]}`} disabled={!!progress}
-                  onPress={() => toggleSite(site)} style={({ pressed }) => [styles.expand, pressed && styles.pressed]}>
+                  onPress={() => toggleSite(site)} style={styles.expand}>
                   <Text style={styles.expandLabel}>{open ? '收起' : '展开'}</Text>
-                </Pressable>
+                </ThemePressable>
               </View>
               {open ? <View style={styles.children}>{tasks.map(task => <Choice key={task.key} label={task.keyword}
                 detail={task.adultLabel} checked={picked.has(task.key)} disabled={!!progress} onPress={() => toggleTasks([task])} />)}</View> : null}
@@ -234,9 +234,9 @@ function Choice({ label, detail, checked, onPress, disabled }: {
   label: string; detail: string; checked: boolean | 'mixed'; onPress: () => void; disabled: boolean;
 }) {
   const styles = dialogStyles[useCornflower().mode];
-  return <Pressable accessibilityRole="checkbox" aria-checked={checked}
+  return <ThemePressable accessibilityRole="checkbox" aria-checked={checked}
     accessibilityLabel={detail ? `${label}，${detail}` : label} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => [styles.choice, pressed && styles.pressed]}>
+    style={[styles.choice, disabled && styles.disabled]}>
     <View style={[styles.checkbox, checked && styles.checked]}>
       <Text style={styles.checkmark}>{checked === true ? '✓' : checked === 'mixed' ? '−' : ''}</Text>
     </View>
@@ -244,7 +244,7 @@ function Choice({ label, detail, checked, onPress, disabled }: {
       <Text style={styles.keyword}>{label}</Text>
       {detail ? <Text style={styles.subtitle}>{detail}</Text> : null}
     </View>
-  </Pressable>;
+  </ThemePressable>;
 }
 
 function createStyles(colors: CornflowerColors) {
@@ -252,7 +252,7 @@ function createStyles(colors: CornflowerColors) {
     backdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: space[16], backgroundColor: `${colors.scrim}80` },
     dialog: {
       width: '100%', maxWidth: 560, maxHeight: '94%', gap: space[8], padding: space[16],
-      borderRadius: corner.large, backgroundColor: colors.surfaceContainerHigh,
+      borderRadius: corner.extraLarge, backgroundColor: colors.surfaceContainerHigh,
     },
     title: { ...typography.headlineSmall, color: colors.onSurface },
     subtitle: { ...typography.bodySmall, color: colors.onSurfaceVariant },
@@ -271,11 +271,11 @@ function createStyles(colors: CornflowerColors) {
       minHeight: space[48], paddingHorizontal: space[12], paddingVertical: space[8],
     },
     grow: { flex: 1, minWidth: 0 },
-    expand: { minHeight: space[48], justifyContent: 'center', paddingHorizontal: space[12], borderRadius: corner.full },
+    expand: { minHeight: space[48], justifyContent: 'center', paddingHorizontal: space[12], borderRadius: corner.full, overflow: 'hidden' },
     expandLabel: { ...typography.labelMedium, color: colors.primary },
     completedToggle: { minHeight: space[48], justifyContent: 'center', paddingHorizontal: space[12],
-      borderRadius: corner.medium, marginBottom: space[8], backgroundColor: colors.surfaceContainerLow },
-    pressed: { backgroundColor: colors.primaryContainer },
+      borderRadius: corner.medium, marginBottom: space[8], backgroundColor: colors.surfaceContainerLow, overflow: 'hidden' },
+    disabled: { opacity: cornflowerDisabled.contentOpacity },
     checkbox: {
       width: space[20], height: space[20], borderWidth: 1, borderColor: colors.outline,
       alignItems: 'center', justifyContent: 'center', borderRadius: corner.extraSmall,

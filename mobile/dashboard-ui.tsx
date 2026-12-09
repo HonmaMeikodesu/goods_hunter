@@ -1,7 +1,8 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { disabledContainer, ThemePressable } from './action';
 import {
   cornflowerCorner as corner, cornflowerDisabled, cornflowerSpace as space,
-  cornflowerState, cornflowerType as typography,
+  cornflowerType as typography,
 } from './design/menma/native';
 import { useCornflower } from './design/menma/react-native';
 
@@ -21,15 +22,13 @@ export function DashboardTabs({ current, onChange }: { current: DashboardTab; on
       {(Object.keys(tabs) as DashboardTab[]).map(tab => {
         const selected = tab === current;
         const ink = selected ? colors.onPrimaryContainer : colors.onSurfaceVariant;
-        return <Pressable key={tab} accessibilityRole="tab" accessibilityState={{ selected }} accessibilityLabel={tabs[tab]}
+        return <ThemePressable key={tab} accessibilityRole="tab" aria-selected={selected} accessibilityLabel={tabs[tab]}
           onPress={() => onChange(tab)} style={styles.tab}>
-          {({ pressed }) => <>
-            <View style={[styles.tabPill, { backgroundColor: selected || pressed ? colors.primaryContainer : 'transparent' }]}>
-              <Glyph name={tab} color={ink} />
-            </View>
-            <Text style={[typography.labelMedium, { color: selected ? colors.primary : colors.onSurfaceVariant }]}>{tabs[tab]}</Text>
-          </>}
-        </Pressable>;
+          <View style={[styles.tabPill, { backgroundColor: selected ? colors.primaryContainer : 'transparent' }]}>
+            <Glyph name={tab} color={ink} />
+          </View>
+          <Text style={[typography.labelMedium, { color: selected ? colors.primary : colors.onSurfaceVariant }]}>{tabs[tab]}</Text>
+        </ThemePressable>;
       })}
     </View>
   </View>;
@@ -40,30 +39,43 @@ export function SearchButton({ label, device, disabled, onPress }: {
 }) {
   const { colors } = useCornflower();
   const ink = disabled ? colors.onSurface : colors.onPrimary;
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
-    onPress={onPress} style={[styles.searchButton, {
-      backgroundColor: disabled ? colors.surfaceContainerHighest : colors.primary,
+  return <ThemePressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
+    onPress={onPress} ink={ink} style={[styles.searchButton, {
+      backgroundColor: disabled ? disabledContainer(colors.onSurface) : colors.primary,
     }]}>
-    {({ pressed }) => <>
-      {pressed ? <View pointerEvents="none" style={[styles.pressLayer, { backgroundColor: ink }]} /> : null}
-      <View style={[styles.searchLabel, disabled && styles.disabledContent]}>
-        <Glyph name={device} color={ink} />
-        <Text style={[typography.labelLarge, styles.buttonText, { color: ink }]}>{label}</Text>
-      </View>
-    </>}
-  </Pressable>;
+    <View style={[styles.searchLabel, disabled && styles.disabledContent]}>
+      <Glyph name={device} color={ink} />
+      <Text style={[typography.labelLarge, styles.buttonText, { color: ink }]}>{label}</Text>
+    </View>
+  </ThemePressable>;
+}
+
+export function SettingsToggle({ label, value, disabled, onValueChange }: {
+  label: string; value: boolean; disabled: boolean; onValueChange: (value: boolean) => void;
+}) {
+  const { colors } = useCornflower();
+  const track = disabled ? disabledContainer(colors.onSurface) : value ? colors.primary : colors.surfaceContainerHighest;
+  const thumb = disabled ? colors.onSurface : value ? colors.onPrimary : colors.outline;
+  return <ThemePressable accessibilityRole="switch" accessibilityLabel={label} aria-checked={value}
+    disabled={disabled} onPress={() => onValueChange(!value)} style={styles.toggle}>
+    <View aria-hidden style={[styles.toggleTrack, value && styles.toggleOn, {
+      backgroundColor: track, borderColor: disabled || value ? track : colors.outline,
+    }]}>
+      <View style={[styles.toggleThumb, value && styles.toggleThumbOn, disabled && styles.disabledContent, { backgroundColor: thumb }]} />
+    </View>
+  </ThemePressable>;
 }
 
 export function PanelLink({ label, summary, onPress }: { label: string; summary?: string; onPress: () => void }) {
   const { colors } = useCornflower();
-  return <Pressable accessibilityRole="button" accessibilityLabel={summary ? `${label}，${summary}` : label}
-    onPress={onPress} style={({ pressed }) => [styles.panelLink, pressed && { backgroundColor: colors.surfaceContainerHigh }]}>
+  return <ThemePressable accessibilityRole="button" accessibilityLabel={summary ? `${label}，${summary}` : label}
+    onPress={onPress} style={styles.panelLink}>
     <View style={styles.panelLabel}>
       <Text style={[typography.titleSmall, { color: colors.onSurface }]}>{label}</Text>
       {summary ? <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant }]}>{summary}</Text> : null}
     </View>
     <View aria-hidden style={[styles.chevron, { borderColor: colors.onSurfaceVariant }]} />
-  </Pressable>;
+  </ThemePressable>;
 }
 
 function Glyph({ name, color }: { name: DashboardTab | 'phone'; color: string }) {
@@ -101,12 +113,17 @@ const styles = StyleSheet.create({
   tabs: { width: '100%', maxWidth: 620, alignSelf: 'center', flexDirection: 'row', paddingHorizontal: space[12] },
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: space[64], padding: space[4], gap: space[4] },
   tabPill: { width: space[48], height: space[24] + space[4], alignItems: 'center', justifyContent: 'center', borderRadius: corner.full },
-  searchButton: { flex: 1, minWidth: 0, minHeight: space[64] + space[8], borderRadius: corner.large, overflow: 'hidden',
+  searchButton: { flex: 1, minWidth: 0, minHeight: space[64] + space[8], borderRadius: corner.full, overflow: 'hidden',
     padding: space[12], justifyContent: 'center', alignItems: 'center' },
   searchLabel: { alignItems: 'center', gap: space[4] },
   buttonText: { textAlign: 'center' },
   disabledContent: { opacity: cornflowerDisabled.contentOpacity },
-  pressLayer: { ...StyleSheet.absoluteFill, opacity: cornflowerState.pressedStateLayerOpacity },
+  toggle: { minHeight: space[48], justifyContent: 'center', borderRadius: corner.full, overflow: 'hidden' },
+  toggleTrack: { width: space[48] + space[4], height: space[32], borderWidth: 2, borderRadius: corner.full,
+    paddingHorizontal: space[8] - 2, justifyContent: 'center' },
+  toggleOn: { alignItems: 'flex-end', paddingHorizontal: space[4] - 2 },
+  toggleThumb: { width: space[16], height: space[16], borderRadius: corner.full },
+  toggleThumbOn: { width: space[24], height: space[24] },
   panelLink: { minHeight: space[64], paddingVertical: space[12], paddingHorizontal: space[16], gap: space[16],
     flexDirection: 'row', alignItems: 'center' },
   panelLabel: { flex: 1, minWidth: 0, gap: space[4] },

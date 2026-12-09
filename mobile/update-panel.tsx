@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
+import { Action } from './action';
 import type { createSessionUpdater } from './software-update';
 import { cornflowerCorner as corner, cornflowerSpace as space, cornflowerType as typography } from './design/menma/native';
 import { useCornflower } from './design/menma/react-native';
@@ -14,16 +15,8 @@ export function UpdatePanel({ updater: softwareUpdater }: { updater: ReturnType<
   const ready = state.status === 'ready' || state.status === 'apk-ready' || state.status === 'current';
   const messageColor = failed ? colors.onErrorContainer : ready ? colors.onSuccessContainer : colors.onSurface;
   const messageBackground = failed ? colors.errorContainer : ready ? colors.successContainer : colors.surfaceContainerHigh;
-  const action = (title: string, run: () => Promise<void>, disabled = false, secondary = false) => (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
-      onPress={() => void run()} style={({ pressed }) => [styles.button, {
-        backgroundColor: disabled ? colors.surfaceContainerHighest : pressed || secondary ? colors.primaryContainer : colors.primary,
-      }]}>
-      {({ pressed }) => <Text style={[typography.labelLarge, {
-        color: disabled ? colors.onSurfaceVariant : pressed || secondary ? colors.onPrimaryContainer : colors.onPrimary,
-      }]}>{title}</Text>}
-    </Pressable>
-  );
+  const action = (label: string, run: () => Promise<void>, disabled = false, secondary = false) =>
+    <Action label={label} onPress={() => void run()} disabled={disabled} primary={!secondary} tonal={secondary} />;
 
   const progress = state.apkProgress;
   const received = progress ? Math.max(0, Math.min(progress.received, progress.total)) : 0;
@@ -57,10 +50,9 @@ export function UpdatePanel({ updater: softwareUpdater }: { updater: ReturnType<
 }
 
 const styles = StyleSheet.create({
-  card: { padding: space[16], gap: space[8], borderWidth: 1, borderRadius: corner.medium },
+  card: { padding: space[16], gap: space[8], borderWidth: 1, borderRadius: corner.extraLarge },
   heading: { flexDirection: 'row', alignItems: 'center', gap: space[12] },
-  avatar: { width: 42, height: 42, resizeMode: 'contain' },
+  avatar: { width: space[40], height: space[40], resizeMode: 'contain' },
   message: { ...typography.bodyMedium, borderRadius: corner.small, padding: space[8] },
-  button: { minHeight: space[48], justifyContent: 'center', alignItems: 'center', borderRadius: corner.full, paddingHorizontal: space[12] },
   track: { height: space[4], borderRadius: corner.full, overflow: 'hidden' },
 });

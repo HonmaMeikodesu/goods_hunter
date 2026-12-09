@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef, type ReactNode } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, BackHandler, FlatList, Image, Linking, NativeModules, PermissionsAndroid, Platform, Pressable,
-  RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps,
+  ActivityIndicator, Alert, AppState, BackHandler, FlatList, Image, Linking, NativeModules, PermissionsAndroid, Platform,
+  RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, type TextInputProps,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -11,12 +11,12 @@ import {
   cornflowerType as typography, type CornflowerColors,
 } from './design/menma/native';
 import { CornflowerProvider, useCornflower } from './design/menma/react-native';
-import { Action } from './action';
+import { Action, ThemePressable } from './action';
 import {
   ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch, waitForDiscoveries,
   type ActiveState, type PriceTrack, type Product, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
-import { DashboardTabs, PanelLink, SearchButton, type DashboardTab } from './dashboard-ui';
+import { DashboardTabs, PanelLink, SearchButton, SettingsToggle, type DashboardTab } from './dashboard-ui';
 import {
   phoneSearchGroups, taskAdultLabel, type PhoneSearchBrowser, type PhoneSearchChoice, type PhoneSearchGroup, type PhoneSearchSync,
 } from './phone-search-batch';
@@ -469,18 +469,16 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
               <Text style={styles.subtle}>{state?.active ? '可以手动搜索，定时采集照常运行。' :
                 state ? '当前为被动模式，发现会自动更新。' : '正在读取运行模式…'}</Text>
             </View>
-            <Switch value={state?.active === true} onValueChange={active => void act('mode', { active })} disabled={working || !state}
-              accessibilityLabel="主动模式" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
-              thumbColor={state?.active ? colors.onPrimary : colors.outline} />
+            <SettingsToggle label="主动模式" value={state?.active === true}
+              onValueChange={active => void act('mode', { active })} disabled={working || !state} />
           </View>
           {androidNotifications ? <View style={[styles.settingRow, styles.divider]}>
             <View style={styles.grow}>
               <Text style={styles.siteName}>系统通知</Text>
               <Text style={styles.subtle}>接收新商品和追踪变动提醒。</Text>
             </View>
-            <Switch value={notificationsEnabled} onValueChange={() => void toggleNotifications()} disabled={notificationBusy}
-              accessibilityLabel="系统通知" trackColor={{ false: colors.surfaceContainerHighest, true: colors.primary }}
-              thumbColor={notificationsEnabled ? colors.onPrimary : colors.outline} />
+            <SettingsToggle label="系统通知" value={notificationsEnabled}
+              onValueChange={() => void toggleNotifications()} disabled={notificationBusy} />
           </View> : null}
         </View>
       </View>
@@ -499,20 +497,22 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
     {!state ? <Action label="重新连接" onPress={() => void refreshPage()} /> : null}
   </View> : !state && tab === 'discoveries' ? <ActivityIndicator color={colors.primary} /> : null;
+  const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={refreshPage} tintColor={colors.primary}
+    colors={[colors.primary]} progressBackgroundColor={colors.surfaceContainerHigh} />;
 
   return <>
     <View style={styles.screenHeader}>
-      {detail ? <Pressable accessibilityRole="button" accessibilityLabel="返回"
-        onPress={goBack} style={({ pressed }) => [styles.back, pressed && styles.selected]}>
+      {detail ? <ThemePressable accessibilityRole="button" accessibilityLabel="返回" ink={colors.primary}
+        onPress={goBack} style={styles.back}>
         <Text aria-hidden style={styles.backArrow}>‹</Text>
-      </Pressable> : null}
+      </ThemePressable> : null}
       {tab === 'discoveries' ? <Image source={watcher} style={styles.headerAvatar} /> : null}
       <Text accessibilityRole="header" style={[styles.title, styles.grow]}>{detail ? detailTitles[detail.page] : tabTitles[tab]}</Text>
-      {tab === 'tracking' && !detail ? <Action label="添加追踪" selected onPress={() => addTracking('')} /> : null}
+      {tab === 'tracking' && !detail ? <Action label="添加追踪" tonal onPress={() => addTracking('')} /> : null}
     </View>
     {tab === 'discoveries' ? <FlatList data={products} keyExtractor={item => item.id}
       keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}
-      refreshing={refreshing} onRefresh={refreshPage} onScrollBeginDrag={() => setProductWithActions(null)}
+      refreshControl={refreshControl} onScrollBeginDrag={() => setProductWithActions(null)}
       ListHeaderComponent={<>
         <View style={styles.discoveryHeader}>
           <View style={styles.discoveryTitle}>
@@ -534,7 +534,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         <Text style={styles.subtle}>{running ? '搜索结果会陆续出现在这里。' : '暂时没有未看的商品动态。'}</Text></View> : undefined}
     /> : <ScrollView ref={scroll} style={styles.loading} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[styles.page, styles.screenStack]}
-      refreshControl={tab === 'search' && !detail ? <RefreshControl refreshing={refreshing} onRefresh={refreshPage} /> : undefined}>
+      refreshControl={tab === 'search' && !detail ? refreshControl : undefined}>
       {feedback}
       {secondaryPage}
     </ScrollView>}
@@ -567,11 +567,11 @@ function SyncReceipt({ receipt, saveFailed, diagnostic }: {
       {saveFailed ? <Text style={styles.warning}>这次回执暂时只能在当前会话查看。</Text> : null}
     </View> : <Text style={styles.subtle}>还没有成功的同步回执。</Text>}
     {receipt?.requestId || diagnostic ? <View style={styles.panel}>
-      <Pressable accessibilityRole="button" aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
-        style={({ pressed }) => [styles.settingRow, pressed && styles.selected]}>
+      <ThemePressable accessibilityRole="button" aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
+        style={styles.settingRow}>
         <Text style={[styles.siteName, styles.grow]}>运行诊断</Text>
         <Text aria-hidden style={styles.actionText}>{expanded ? '收起' : '展开'}</Text>
-      </Pressable>
+      </ThemePressable>
       {expanded ? <View style={[styles.diagnostic, styles.divider]}>
         {receipt?.requestId ? <Text selectable style={styles.siteCount}>回执请求 ID {receipt.requestId}</Text> : null}
         {diagnostic ? <>
@@ -587,6 +587,7 @@ function PriceTrackingPanel({ session, initialLink, onAdded, onError }: {
   session: Session; initialLink?: string; onAdded: () => void;
   onError: (cause: unknown) => void;
 }) {
+  const { colors } = useCornflower();
   const styles = useStyles();
   const [tracks, setTracks] = useState<PriceTrack[] | null>(null);
   const [link, setLink] = useState(initialLink ?? '');
@@ -689,7 +690,7 @@ function PriceTrackingPanel({ session, initialLink, onAdded, onError }: {
 
   function renderTrack(track: PriceTrack) {
     return <View key={track.id} style={styles.trackRow}>
-      <Pressable accessibilityRole="link" style={styles.trackListing}
+      <ThemePressable accessibilityRole="link" style={styles.trackListing}
         onPress={() => openListing(track.url, onError)}>
         <Text style={styles.productName} numberOfLines={2}>{track.name}</Text>
         <Text style={styles.price}>{track.price
@@ -702,7 +703,7 @@ function PriceTrackingPanel({ session, initialLink, onAdded, onError }: {
         </Text> : null}
         {track.intervalMinutes ? <Text style={styles.siteCount}>每 {track.intervalMinutes} 分钟检查</Text> : null}
         {track.readError ? <Text style={styles.siteError}>{track.readError}，下次检查会重试。</Text> : null}
-      </Pressable>
+      </ThemePressable>
       {editing?.id === track.id ? <View style={styles.intervalEditor}>
         <Text style={styles.label}>修改检查间隔（分钟）</Text>
         <FormInput value={editing.minutes} onChangeText={minutes => setEditing({ id: track.id, minutes })}
@@ -743,7 +744,7 @@ function PriceTrackingPanel({ session, initialLink, onAdded, onError }: {
     {error || loadError ? <Text accessibilityRole="alert" style={styles.error}>{error || loadError}</Text> : null}
     {message ? <Text accessibilityLiveRegion="polite" style={styles.success}>{message}</Text> : null}
     {tracks === null ? loadError ?
-      <Action label="重试" onPress={() => void reload()} /> : <ActivityIndicator /> : tracks.length ? null :
+      <Action label="重试" onPress={() => void reload()} /> : <ActivityIndicator color={colors.primary} /> : tracks.length ? null :
       <View style={styles.paddedPanel}><Text style={styles.siteName}>暂无追踪商品</Text>
         <Text style={styles.subtle}>在发现页挑选商品，或添加商品详情链接。</Text>
       </View>}
@@ -751,13 +752,13 @@ function PriceTrackingPanel({ session, initialLink, onAdded, onError }: {
       const expanded = expandedSites[site] ?? (groups.length === 1);
       const count = `${listings.length} 件追踪商品`;
       return <View key={site} style={styles.panel}>
-        <Pressable accessibilityRole="button" aria-expanded={expanded} accessibilityLabel={`${sites[site]}，${count}`}
+        <ThemePressable accessibilityRole="button" aria-expanded={expanded} accessibilityLabel={`${sites[site]}，${count}`}
           onPress={() => setExpandedSites(previous => ({ ...previous, [site]: !expanded }))}
-          style={({ pressed }) => [styles.siteToggle, pressed && styles.selected]}>
+          style={styles.siteToggle}>
           <Text aria-hidden style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
           <Text style={[styles.grow, styles.siteName]}>{sites[site]}</Text>
           <Text style={styles.siteCount}>{count}</Text>
-        </Pressable>
+        </ThemePressable>
         {expanded ? <View style={styles.taskList}>{listings.map(renderTrack)}</View> : null}
       </View>;
     })}
@@ -774,6 +775,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
   site: Site; group?: SiteTasks; status?: SiteStatus; tasksLoading: boolean; canRetry: boolean;
   onRetry: (site: Site) => void; onError: (cause: unknown) => void;
 }) {
+  const { colors } = useCornflower();
   const styles = useStyles();
   const [expanded, setExpanded] = useState(false);
   const count = group?.tasks.length ?? 0;
@@ -782,10 +784,10 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
   const phoneSearchTime = group ? lastPhoneSearchLabel(group.lastPhoneSearchAt) : '';
   return <View style={styles.panel}>
     <View style={styles.siteRow}>
-      <Pressable accessibilityRole="button"
+      <ThemePressable accessibilityRole="button"
         accessibilityLabel={`${name}${successRate ? `，${successRate}` : ''}，${count} 个定时任务${group?.adultModeSupported ? '，支持成人模式' : ''}${phoneSearchTime ? `，${phoneSearchTime}` : ''}`}
         aria-expanded={expanded} onPress={() => setExpanded(value => !value)}
-        style={({ pressed }) => [styles.siteToggle, styles.searchSiteToggle, pressed && styles.selected]}>
+        style={[styles.siteToggle, styles.searchSiteToggle]}>
         <Text aria-hidden style={styles.siteCount}>{expanded ? '▾' : '▸'}</Text>
         <View style={styles.grow}>
           <Text style={styles.siteName}>{name}</Text>
@@ -798,7 +800,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
         <Text style={[styles.siteCount, status?.failed ? styles.warning : status?.succeeded && !status.running ? styles.success : undefined]}>
           {status ? siteProgress(status) : `${count} 个任务`}
         </Text>
-      </Pressable>
+      </ThemePressable>
       {status && !status.running && status.failed > 0 && canRetry ?
         <Action label="重试" accessibilityLabel={`重试${name}`} onPress={() => onRetry(site)} /> : null}
     </View>
@@ -818,11 +820,11 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
               ? <Text style={styles.siteCount}>{lastPhoneSearchLabel(task.lastPhoneSearchAt)}</Text> : null}
           </View>
           {url && /^https:\/\/[^\s]+$/i.test(url) ?
-            <Pressable accessibilityRole="link" accessibilityLabel={`在${name}搜索 ${keyword}`}
+            <ThemePressable accessibilityRole="link" accessibilityLabel={`在${name}搜索 ${keyword}`} ink={colors.primary}
               onPress={() => void Linking.openURL(url).catch(() => onError(new Error('无法打开站点搜索页。')))}
-              style={({ pressed }) => [styles.action, pressed && styles.selected]}>
+              style={styles.action}>
               <Text style={styles.actionText}>去原站搜索 ↗</Text>
-            </Pressable>
+            </ThemePressable>
             : null}
         </View>;
       }) : <Text style={styles.taskPlaceholder}>{tasksLoading ? '正在读取定时任务…' : '暂无可显示的定时任务'}</Text>}
@@ -878,6 +880,7 @@ function ProductRow({ item, onError, onTrack, actionsOpen, canDelete, onActionsC
   item: Product; onError: (cause: unknown) => void; onTrack: (link: string) => void;
   actionsOpen: boolean; canDelete: boolean; onActionsChange: (open: boolean) => void; onDelete: () => void;
 }) {
+  const { colors } = useCornflower();
   const styles = useStyles();
   const { fontScale } = useWindowDimensions();
   const canOpen = /^https?:\/\/[^\s]+$/i.test(item.url);
@@ -886,7 +889,7 @@ function ProductRow({ item, onError, onTrack, actionsOpen, canDelete, onActionsC
   return <SwipeDelete open={actionsOpen} disabled={!canDelete} label={`删除 ${item.name}`}
     onOpenChange={onActionsChange} onDelete={onDelete}>
     <View style={styles.productCard}>
-      <Pressable style={({ pressed }) => [styles.product, pressed && styles.productPressed]} disabled={!canOpen && !actionsOpen}
+      <ThemePressable style={styles.product} disabled={!canOpen && !actionsOpen}
         accessibilityRole="link"
         accessibilityActions={canDelete ? [{ name: 'delete', label: '删除这条动态' }] : undefined}
         onAccessibilityAction={({ nativeEvent }) => { if (canDelete && nativeEvent.actionName === 'delete') onDelete(); }}
@@ -905,11 +908,11 @@ function ProductRow({ item, onError, onTrack, actionsOpen, canDelete, onActionsC
             <Text numberOfLines={1} style={price ? styles.price : styles.siteCount}>{price || '暂无价格'}</Text>
           </View>
         </View>
-      </Pressable>
-      {item.trackable ? <Pressable accessibilityRole="button" accessibilityLabel={`追踪 ${item.name}`}
-        onPress={() => actionsOpen ? onActionsChange(false) : onTrack(item.url)} style={styles.productTrack}>
-        {({ pressed }) => <Text style={[styles.trackChip, pressed && styles.productPressed]}>追踪</Text>}
-      </Pressable> : null}
+      </ThemePressable>
+      {item.trackable ? <ThemePressable accessibilityRole="button" accessibilityLabel={`追踪 ${item.name}`}
+        ink={colors.onSecondaryContainer} onPress={() => actionsOpen ? onActionsChange(false) : onTrack(item.url)} style={styles.productTrack}>
+        <Text style={styles.trackChip}>追踪</Text>
+      </ThemePressable> : null}
     </View>
   </SwipeDelete>;
 }
@@ -928,11 +931,11 @@ function createStyles(colors: CornflowerColors) {
     menma: { width: space[48], height: space[48], resizeMode: 'contain' },
     headerAvatar: { width: space[40], height: space[40], resizeMode: 'contain' },
     back: { width: space[48], minHeight: space[48], alignItems: 'center', justifyContent: 'center', borderRadius: corner.full,
-      marginLeft: -space[8] },
+      marginLeft: -space[8], overflow: 'hidden' },
     backArrow: { ...typography.headlineMedium, color: colors.primary, includeFontPadding: false },
-    panel: { borderRadius: corner.large, borderWidth: 1, borderColor: colors.outlineVariant,
+    panel: { borderRadius: corner.medium, borderWidth: 1, borderColor: colors.outlineVariant,
       backgroundColor: colors.surfaceContainerLow, overflow: 'hidden' },
-    paddedPanel: { gap: space[8], padding: space[16], borderRadius: corner.large, borderWidth: 1,
+    paddedPanel: { gap: space[8], padding: space[16], borderRadius: corner.extraLarge, borderWidth: 1,
       borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLow },
     settingRow: { minHeight: space[64], flexDirection: 'row', alignItems: 'center', gap: space[12], padding: space[16] },
     divider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.outlineVariant },
@@ -963,7 +966,6 @@ function createStyles(colors: CornflowerColors) {
       borderRadius: corner.full, paddingHorizontal: space[12],
     },
     actionText: { ...typography.labelLarge, color: colors.primary },
-    selected: { backgroundColor: colors.primaryContainer },
     searchActions: { flexDirection: 'row', gap: space[12] },
     siteRow: { flexDirection: 'row', alignItems: 'center', paddingRight: space[4] },
     siteToggle: { flex: 1, minHeight: space[48], flexDirection: 'row', alignItems: 'center', gap: space[8], paddingHorizontal: space[12], paddingVertical: space[8] },
@@ -988,17 +990,16 @@ function createStyles(colors: CornflowerColors) {
     countPill: { ...typography.labelMedium, paddingHorizontal: space[8], paddingVertical: space[4], minWidth: space[24],
       borderRadius: corner.full, textAlign: 'center', color: colors.onPrimaryContainer, backgroundColor: colors.primaryContainer },
     productCard: {
-      backgroundColor: colors.surfaceContainerLowest, borderRadius: corner.large, borderWidth: 1,
+      backgroundColor: colors.surfaceContainerLowest, borderRadius: corner.medium, borderWidth: 1,
       borderColor: colors.outlineVariant, overflow: 'hidden',
     },
     product: { flexDirection: 'row', gap: space[12], alignItems: 'center', padding: space[12] },
     productCopy: { gap: space[4] },
     productMeta: { minHeight: space[40], justifyContent: 'center' },
     productTrack: { position: 'absolute', right: space[12], bottom: space[8], minHeight: space[48], minWidth: space[48],
-      justifyContent: 'center', alignItems: 'center' },
-    trackChip: { ...typography.labelMedium, color: colors.onPrimaryContainer, backgroundColor: colors.primaryContainer,
+      justifyContent: 'center', alignItems: 'center', borderRadius: corner.full, overflow: 'hidden' },
+    trackChip: { ...typography.labelMedium, color: colors.onSecondaryContainer, backgroundColor: colors.secondaryContainer,
       borderRadius: corner.full, paddingHorizontal: space[12], paddingVertical: space[4], overflow: 'hidden' },
-    productPressed: { backgroundColor: colors.surfaceContainerHigh },
     thumbnail: { width: space[80], height: space[80], borderRadius: corner.medium, backgroundColor: colors.surfaceContainerHighest,
       alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
     thumbnailImage: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },
