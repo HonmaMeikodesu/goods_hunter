@@ -167,8 +167,8 @@
 
   function readYahoo({ expected }) {
     if (!yahooSearchAddress(location.href)) return reply('sample-miss');
-    if (document.readyState !== 'complete') return reply('sample-loading');
     const { candidates, cards, modern } = yahooResultCards();
+    if (!cards.length && document.readyState !== 'complete') return reply('sample-loading');
     report.resultContainer = candidates.length > 0 || document.querySelector('.Result__body .Products') !== null;
     report.candidates = candidates.length;
     report.visibleCards = cards.length;
@@ -1138,7 +1138,10 @@
       if (site === 'XIANYU' && [...document.querySelectorAll('#nc_1_wrapper')].some(visible)) return reply('verification');
       if (signInRequired(sample.requiresYahooLogin === true)) return reply('login');
       if (!sample.matchesTask) return reply('sample-page-changed');
-      if (document.readyState !== 'complete') return reply('sample-loading');
+      const ordinaryYahoo = site === 'YAHOO' && sample.requiresYahooLogin !== true;
+      if (document.readyState !== 'complete' && !(ordinaryYahoo && document.readyState === 'interactive')) {
+        return reply('sample-loading');
+      }
     }
     if (sample?.kind === 'page-layout') return setSearchLayout(sample.desktop === true);
     if (sample?.kind === 'yahoo-result-state') return site === 'YAHOO' ? inspectYahooResult(sample) : reply('sample-miss');

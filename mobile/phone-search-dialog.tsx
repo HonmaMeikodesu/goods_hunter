@@ -23,6 +23,7 @@ const checkLabels: Record<TaskState['status'], string> = {
   'network-error': '网页加载失败',
   timeout: '网页检查超时',
   'wrong-page': '网页未回到该任务的结果页',
+  'redirected-home': '站点将搜索跳回了官网首页',
   'invalid-cards': '部分商品的名称或详情链接无法读取',
   'invalid-prices': '部分商品的价格无法读取',
   'too-many-cards': '结果页商品数超过读取上限',

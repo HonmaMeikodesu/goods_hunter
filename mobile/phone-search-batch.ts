@@ -2,7 +2,7 @@ import type { SearchTask, Site, SiteTasks } from './api';
 import type { PhoneSearchReceipt } from './phone-search-receipt';
 
 export type PhoneSearchCheck = 'ready' | 'login' | 'verification' | 'access-denied' | 'rate-limited' |
-  'auth-unconfirmed' | 'network-error' | 'timeout' | 'wrong-page' | 'not-ready' | 'invalid-url' |
+  'auth-unconfirmed' | 'network-error' | 'timeout' | 'wrong-page' | 'redirected-home' | 'not-ready' | 'invalid-url' |
   'invalid-cards' | 'invalid-prices' | 'too-many-cards' | 'too-large' | 'script-error' | 'unreadable-results';
 
 type BlockedPhoneSearch = { status: Exclude<PhoneSearchCheck, 'ready'> };

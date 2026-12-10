@@ -112,11 +112,16 @@ internal enum class PhoneSite(
     url.scheme != "https" -> SearchAddressField.SCHEME
     url.userInfo != null -> SearchAddressField.USER_INFO
     url.port != -1 && url.port != 443 -> SearchAddressField.PORT
-    url.host != searchHost && !(allowNavigation && url.host?.let(navigationHosts::contains) == true) -> SearchAddressField.HOST
+    url.host != searchHost && !(allowNavigation &&
+      (url.host?.let(navigationHosts::contains) == true || isMandarakeHomepage(url))) -> SearchAddressField.HOST
     else -> null
   }
 
   fun allowedPage(url: Uri) = invalidOrigin(url, allowNavigation = true) == null
+
+  fun isMandarakeHomepage(url: Uri): Boolean =
+    this == MANDARAKE && isHTTPSHost(url, "www.mandarake.co.jp") &&
+      (url.encodedPath.isNullOrEmpty() || url.encodedPath == "/") && url.encodedQuery == null
 
   fun navigationFailure(url: Uri): SearchAddressField? = invalidOrigin(url, allowNavigation = true)
 
@@ -140,19 +145,19 @@ private val yahooPublicHosts = setOf(
   "auctions.yahoo.co.jp", "page.auctions.yahoo.co.jp", "www.yahoo.co.jp", "yahoo.co.jp",
 )
 
-private fun yahooHTTPSHost(url: Uri, host: String): Boolean =
+private fun isHTTPSHost(url: Uri, host: String): Boolean =
   url.scheme == "https" && (url.encodedAuthority == host || url.encodedAuthority == "$host:443")
 
 private fun yahooSignInPage(url: Uri, continuing: Boolean): Boolean = when {
-  yahooHTTPSHost(url, YAHOO_LOGIN_HOST) -> true
+  isHTTPSHost(url, YAHOO_LOGIN_HOST) -> true
   !continuing -> false
-  yahooHTTPSHost(url, YAHOO_ACCOUNT_HOST) -> true
-  yahooHTTPSHost(url, YAHOO_AUTHORIZATION_HOST) -> url.encodedPath == "/yconnect/v2/authorization"
+  isHTTPSHost(url, YAHOO_ACCOUNT_HOST) -> true
+  isHTTPSHost(url, YAHOO_AUTHORIZATION_HOST) -> url.encodedPath == "/yconnect/v2/authorization"
   else -> false
 }
 
 private fun yahooAuctionReturn(url: Uri): Boolean =
-  yahooHTTPSHost(url, PhoneSite.YAHOO.searchHost) || yahooHTTPSHost(url, "page.auctions.yahoo.co.jp")
+  isHTTPSHost(url, PhoneSite.YAHOO.searchHost) || isHTTPSHost(url, "page.auctions.yahoo.co.jp")
 
 private fun yahooSignInURL(taskURL: String): String =
   Uri.parse("https://$YAHOO_LOGIN_HOST/config/login").buildUpon()
@@ -164,7 +169,7 @@ private fun yahooNavigationReport(url: Uri, authenticating: Boolean, redirect: B
   val host = url.host?.takeIf(yahooPublicHosts::contains)
   val reason = when {
     field != null && field != SearchAddressField.HOST -> field.label
-    host != null && !yahooHTTPSHost(url, host) -> "主机或端口格式"
+    host != null && !isHTTPSHost(url, host) -> "主机或端口格式"
     host == YAHOO_ACCOUNT_HOST || host == YAHOO_AUTHORIZATION_HOST -> "认证范围"
     else -> SearchAddressField.HOST.label
   }
@@ -1292,6 +1297,10 @@ class PhoneSearchActivity : Activity() {
             }
           }
           if (matchesSavedSearch(url)) yahooReturnRetried = false
+        }
+        if (site.isMandarakeHomepage(Uri.parse(url))) {
+          message.text = "Mandarake 将搜索请求跳回了官网首页。可点「回到搜索」重试。"
+          return
         }
         if (!yahooProbeOnly && !matchesSavedSearch(url)) {
           if (site.isSignInPage(Uri.parse(url))) message.text = "完成网页登录后，点「完成并复检」。"

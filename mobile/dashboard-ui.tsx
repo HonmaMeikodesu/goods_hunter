@@ -66,10 +66,12 @@ export function SettingsToggle({ label, value, disabled, onValueChange }: {
   </ThemePressable>;
 }
 
-export function PanelLink({ label, summary, onPress }: { label: string; summary?: string; onPress: () => void }) {
+export function PanelLink({ label, summary, onPress, disabled }: {
+  label: string; summary?: string; onPress: () => void; disabled?: boolean;
+}) {
   const { colors } = useCornflower();
   return <ThemePressable accessibilityRole="button" accessibilityLabel={summary ? `${label}，${summary}` : label}
-    onPress={onPress} style={styles.panelLink}>
+    onPress={onPress} disabled={disabled} style={[styles.panelLink, disabled && styles.disabledContent]}>
     <View style={styles.panelLabel}>
       <Text style={[typography.titleSmall, { color: colors.onSurface }]}>{label}</Text>
       {summary ? <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant }]}>{summary}</Text> : null}

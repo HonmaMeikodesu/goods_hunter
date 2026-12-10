@@ -22,6 +22,7 @@ import {
 } from './phone-search-batch';
 import { PhoneSearchDialog } from './phone-search-dialog';
 import type { PhoneSearchReceipt } from './phone-search-receipt';
+import { RemoteBrowser } from './remote-browser';
 import { createSessionUpdater } from './software-update';
 import { SwipeDelete } from './swipe-delete';
 import { UpdatePanel } from './update-panel';
@@ -153,6 +154,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [searchDiagnostic, setSearchDiagnostic] = useState<SearchDiagnostic>();
   const [phoneSelection, setPhoneSelection] = useState<PhoneSearchGroup[] | null>(null);
+  const [remoteBrowserTicket, setRemoteBrowserTicket] = useState<string | null>(null);
   const [receipt, setReceipt] = useState(session.phoneSearchReceipt);
   const [receiptSaveFailed, setReceiptSaveFailed] = useState(false);
   const [working, setWorking] = useState(false);
@@ -369,6 +371,32 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     setWorking(false);
   }
 
+  async function openRemoteBrowser() {
+    if (busy.current || !state?.remoteBrowser) return;
+    busy.current = true;
+    setWorking(true);
+    setError('');
+    try {
+      const { ticket } = await request<{ ticket?: unknown }>(session, 'remote-browser', {});
+      if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+        throw new Error('服务端未返回有效的远程操作凭证。');
+      }
+      setRemoteBrowserTicket(ticket);
+    } catch (cause) {
+      showError(cause);
+    } finally {
+      busy.current = false;
+      setWorking(false);
+    }
+  }
+
+  function closeRemoteBrowser() {
+    if (remoteBrowserTicket) {
+      void request(session, 'remote-browser/close', { ticket: remoteBrowserTicket }).catch(() => {});
+    }
+    setRemoteBrowserTicket(null);
+  }
+
   async function searchOnPhone(task: PhoneSearchChoice): Promise<PhoneSearchSync | null> {
     if (!phoneSearch || !activeMode.current) throw new Error('请切回主动模式后重试。');
     let diagnosticReport: string | undefined;
@@ -486,6 +514,11 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
         <Text accessibilityRole="header" style={styles.heading}>应用与连接</Text>
         <View style={styles.panel}>
           <PanelLink label="连接设置" summary={state ? '已验证连接' : session.server} onPress={() => setDetail({ page: 'connection' })} />
+          {Platform.OS === 'android' && state?.remoteBrowser ? <>
+            <View style={styles.divider} />
+            <PanelLink label="容器浏览器" summary="在容器内登录或完成人工验证"
+              disabled={working} onPress={() => void openRemoteBrowser()} />
+          </> : null}
           <View style={styles.divider} />
           <PanelLink label="应用更新" summary={updateAvailable ? '有可用更新' : update.version} onPress={() => setDetail({ page: 'updates' })} />
         </View>
@@ -541,6 +574,8 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     {!detail ? <DashboardTabs current={tab} onChange={selectTab} /> : null}
     {phoneSearch && phoneSelection ? <PhoneSearchDialog groups={phoneSelection} active={state?.active === true}
       browser={phoneSearch} onExtract={searchOnPhone} onClose={closePhoneSearch} /> : null}
+    {remoteBrowserTicket ? <RemoteBrowser key={remoteBrowserTicket} server={session.server} ticket={remoteBrowserTicket}
+      onClose={closeRemoteBrowser} /> : null}
   </>;
 }
 

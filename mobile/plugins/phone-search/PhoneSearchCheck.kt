@@ -181,6 +181,7 @@ class PhoneSearchCheckActivity : Activity() {
       if (completed) return true
       when {
         site.isSignInPage(address) -> finishPage("login")
+        site.isMandarakeHomepage(address) -> finishPage("redirected-home")
         !site.allowedPage(address) -> finishPage(if (checkingYahooAccount) "auth-unconfirmed" else "wrong-page")
         else -> return false
       }

@@ -25,7 +25,7 @@ export type SiteStatus = {
   error?: string;
 };
 
-export type ActiveState = { active: boolean; sites: SiteStatus[] };
+export type ActiveState = { active: boolean; sites: SiteStatus[]; remoteBrowser?: boolean };
 
 export type SearchTask = {
   id: string;
@@ -172,6 +172,7 @@ async function requestResponse<T>(session: Session, route: string, body?: object
   if (reply.code === '040003') throw new Error('连接验证失败，请核对连接码和服务地址。');
   if (reply.code === '040005') throw new Error('请粘贴支持站点的 HTTPS 商品详情链接。');
   if (reply.code === '040006') throw new Error('请输入有效的整数分钟数，最短 1 分钟。');
+  if (reply.code === '040007') throw new Error('当前帐号还没有配置容器浏览器。');
   if (reply.code === '040004') {
     const detail = route === 'phone-search' && typeof reply.msg === 'string' ? reply.msg.trim() : '';
     throw new Error(detail || '手机搜索结果与当前任务的条件不匹配，请下拉刷新后重试。');

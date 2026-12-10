@@ -345,6 +345,27 @@ test('Yahoo auctions accept a matching result page with tax labels on visible pr
   assert.deepEqual(items.map(({ price, buyNow }) => [price, buyNow]), [['1001', '1500'], ['1100', '2200']]);
 });
 
+test('ordinary Yahoo readiness and capture accept a verified visible list during document loading', () => {
+  const options = {
+    kind: 'search-readiness', readyState: 'interactive',
+    cards: [yahooTitle(), yahooTitle('/jp/auction/Sample789')],
+    inlineScripts: [yahooNextState(yahooListing(['Sample123', 'Sample456', 'Sample789']))],
+  };
+  assert.deepEqual(inspectYahoo(options), { status: 'ready' });
+  const capture = inspectYahoo({ ...options, includeResults: true });
+  assert.equal(capture.status, 'ready');
+  assert.equal(capture.report.yahooApplied, true);
+  assert.equal(JSON.parse(capture.payload).items.length, 2);
+  assert.equal(inspectYahoo({ ...options, readyState: 'loading' }).status, 'sample-loading');
+  assert.equal(inspectYahoo({ ...options, requiresYahooLogin: true }).status, 'sample-loading');
+  assert.equal(inspectYahoo({ ...options, blocked: true }).status, 'verification');
+
+  const wrongSort = yahooListing(['Sample123', 'Sample456', 'Sample789']);
+  wrongSort.metadata.sort = '-RANKING';
+  assert.equal(inspectYahoo({ ...options, inlineScripts: [yahooNextState(wrongSort)] }).status, 'yahoo-applied-sort');
+  assert.equal(inspectYahoo({ ...options, cards: [], inlineScripts: [yahooNextState(yahooListing([]))] }).status, 'sample-loading');
+});
+
 test('Yahoo readiness and capture keep all auctions when photos include oversized inline previews', () => {
   const embedded = 'data:image/png;base64,' + 'A'.repeat(150_000);
   const preview = 'https://auc-pctr.c.yimg.jp/example.jpg?width=320';

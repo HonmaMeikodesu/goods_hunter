@@ -31,9 +31,10 @@ type Config struct {
 }
 
 type Mobile struct {
-	Origin     string
-	Code       string
-	UpdatesDir string
+	Origin         string
+	Code           string
+	UpdatesDir     string
+	RemoteBrowsers map[string]string
 }
 
 type Email struct {
@@ -118,6 +119,9 @@ func Load() (Config, error) {
 		Origin:     strings.TrimRight(os.Getenv("GOODS_HUNTER_MOBILE_ORIGIN"), "/"),
 		Code:       os.Getenv("GOODS_HUNTER_MOBILE_CODE"),
 		UpdatesDir: os.Getenv("GOODS_HUNTER_UPDATES_DIR"),
+	}
+	if err := readConfig(filepath.Join(dir, "remote-browsers.json"), &cfg.Mobile.RemoteBrowsers); err != nil {
+		return Config{}, err
 	}
 	if cfg.Mobile.Origin != "" {
 		origin, err := url.Parse(cfg.Mobile.Origin)

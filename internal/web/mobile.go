@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HonmaMeikodesu/goods_hunter/internal/hunter"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/market"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/model"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/problem"
@@ -82,8 +83,13 @@ func mobileToken(r *http.Request) string {
 	return ""
 }
 
-func (s *server) mobileLogout(r *http.Request, _ string) (any, error) {
-	return nil, s.accounts.LogoutMobile(r.Context(), s.mobile.Code, mobileToken(r))
+func (s *server) mobileLogout(r *http.Request, owner string) (any, error) {
+	token := mobileToken(r)
+	if err := s.accounts.LogoutMobile(r.Context(), s.mobile.Code, token); err != nil {
+		return nil, err
+	}
+	s.browsers.revoke(owner, token, "")
+	return nil, nil
 }
 
 func (s *server) withMobileLogin(handler authedHandler) http.HandlerFunc {
@@ -110,8 +116,14 @@ func (s *server) withMobileLogin(handler authedHandler) http.HandlerFunc {
 	}
 }
 
+type mobileState struct {
+	hunter.ActiveState
+	RemoteBrowser bool `json:"remoteBrowser,omitempty"`
+}
+
 func (s *server) mobileState(r *http.Request, owner string) (any, error) {
-	return s.hunters.ActiveState(r.Context(), owner)
+	state, err := s.hunters.ActiveState(r.Context(), owner)
+	return mobileState{state, s.browsers.has(owner)}, err
 }
 
 func (s *server) mobileDiscoveries(r *http.Request, owner string) (any, error) {
@@ -212,7 +224,7 @@ func (s *server) mobileMode(r *http.Request, owner string) (any, error) {
 	if err := s.hunters.SetActiveMode(r.Context(), owner, *input.Active); err != nil {
 		return nil, err
 	}
-	return s.hunters.ActiveState(r.Context(), owner)
+	return s.mobileState(r, owner)
 }
 
 func (s *server) mobileScan(r *http.Request, owner string) (any, error) {
@@ -220,7 +232,8 @@ func (s *server) mobileScan(r *http.Request, owner string) (any, error) {
 	if err := decodeJSON(r, &input); err != nil {
 		return nil, err
 	}
-	return s.hunters.StartScan(r.Context(), owner, input.Site)
+	state, err := s.hunters.StartScan(r.Context(), owner, input.Site)
+	return mobileState{state, s.browsers.has(owner)}, err
 }
 
 func (s *server) mobilePhoneSearch(r *http.Request, owner string) (any, error) {
