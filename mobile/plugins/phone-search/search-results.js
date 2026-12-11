@@ -25,7 +25,7 @@
   const xianyuLegacyCards = '[class*="feeds-list-container--"] a[class*="feeds-item-wrap--"][href]';
   const xianyuWebViewRoot = '#content > div[class*="search-container"]';
   const xianyuWebViewCards = ':scope > div[class*="list-container"] > a[class*="item-wrap"][href]';
-  const mobileContainer = '#content .container.main_container';
+  const mobileContainer = 'div.container.main_container';
   const mobileCardSelector = mobileContainer + ' > .container > .wrapper > .boxB';
   const mercariItemLink = 'li[data-testid="item-cell"] a[data-testid="thumbnail-link"]';
   const mercariSearchLinks = `#item-grid ${mercariItemLink}, [data-testid="search-item-grid"] ${mercariItemLink}, ` +
@@ -951,16 +951,16 @@
     return reply('layout-wide');
   }
 
-  function linkHref(link, mobile) {
+  function linkHref(link) {
     const raw = link?.getAttribute('href') ?? '';
-    // Keep the original href when it matches the extraction pattern.
-    return mobile && !productLink.test(raw) ? link?.href ?? '' : raw;
+    const resolved = link?.href;
+    return productLink.test(raw) || typeof resolved !== 'string' ? raw : resolved;
   }
 
   function mobileThumbnail(row, href) {
     const id = productLink.exec(href)?.[1];
     for (const link of row.querySelectorAll('a[href]')) {
-      if (productLink.exec(linkHref(link, true))?.[1] !== id) continue;
+      if (productLink.exec(linkHref(link))?.[1] !== id) continue;
       const image = link.querySelector('img');
       if (image && visible(image)) return image;
     }
@@ -989,24 +989,24 @@
     return 'relative';
   }
 
-  function countVisibleDetailIDs(links, mobile) {
+  function countVisibleDetailIDs(links) {
     const ids = new Set();
     for (const link of links) {
       if (!visible(link)) continue;
-      const id = productLink.exec(linkHref(link, mobile))?.[1];
+      const id = productLink.exec(linkHref(link))?.[1];
       if (id) ids.add(id);
     }
     return ids.size;
   }
 
-  function describeRejectedLink({ card, row, link, href, position }, titleSelector, mobile) {
+  function describeRejectedLink({ card, row, link, href, position }, titleSelector) {
     const raw = link?.getAttribute('href') ?? null;
     const detail = {
       card: position,
       form: hrefForm(raw),
       checkedForm: hrefForm(href),
-      titleMatches: countVisibleDetailIDs(card.querySelectorAll(titleSelector + ' a[href]'), mobile),
-      rowMatches: countVisibleDetailIDs(row.querySelectorAll('a[href]'), mobile),
+      titleMatches: countVisibleDetailIDs(card.querySelectorAll(titleSelector + ' a[href]')),
+      rowMatches: countVisibleDetailIDs(row.querySelectorAll('a[href]')),
     };
     const reject = reason => ({ ...detail, reason });
     if (!link) return reject('title-anchor-missing');
@@ -1139,7 +1139,8 @@
       if (signInRequired(sample.requiresYahooLogin === true)) return reply('login');
       if (!sample.matchesTask) return reply('sample-page-changed');
       const ordinaryYahoo = site === 'YAHOO' && sample.requiresYahooLogin !== true;
-      if (document.readyState !== 'complete' && !(ordinaryYahoo && document.readyState === 'interactive')) {
+      const canCheckRenderedCards = site === 'SURUGAYA' || ordinaryYahoo;
+      if (document.readyState !== 'complete' && !(canCheckRenderedCards && document.readyState === 'interactive')) {
         return reply('sample-loading');
       }
     }
@@ -1155,6 +1156,7 @@
 
     report.resultContainer = document.querySelector('#search_result, ' + mobileContainer) !== null;
     if (verifiedEmpty(surugayaNotices, emptyTexts)) {
+      if (taskSearch && document.readyState !== 'complete') return reply('sample-loading');
       return encode([]);
     }
     let candidates = [...document.querySelectorAll(legacyCardSelector)];
@@ -1180,7 +1182,7 @@
         card,
         row: mobile ? card.parentElement.parentElement : card,
         link,
-        href: linkHref(link, mobile),
+        href: linkHref(link),
         position: index + 1,
         name: text(card, mobile ? titleSelector : '.item_detail .product-name'),
       };
@@ -1189,7 +1191,7 @@
     report.invalidNames = rows.filter(row => !row.name).length;
     report.invalidLinks = invalidLinks.length;
     if (invalidLinks.length) {
-      report.linkFailures = invalidLinks.slice(0, maxLinkDiagnostics).map(row => describeRejectedLink(row, titleSelector, mobile));
+      report.linkFailures = invalidLinks.slice(0, maxLinkDiagnostics).map(row => describeRejectedLink(row, titleSelector));
     }
     if (report.invalidNames || report.invalidLinks) return reply('invalid-cards');
     return encode(rows.map(({ row, href, name }) => {

@@ -39,7 +39,7 @@ function node(textContent, shown = true) {
 function card(name, href = '/product/detail/603012345', shown = true) {
   const fields = new Map([
     ['.item_detail .product-name', node(name)],
-    ['.item_detail .title > a', { getAttribute: () => href }],
+    ['.item_detail .title > a', { getAttribute: () => href, href: new URL(href, pageURL).href }],
   ]);
   return { ...node('', shown), querySelector: selector => fields.get(selector) ?? null, querySelectorAll: () => [] };
 }
@@ -57,7 +57,7 @@ function extract({ cards = [], mobileCards = [], yahooTitles = [], yahooCards = 
       if (selector.endsWith(' [data-grid-item-title]')) return yahooTitles;
       if (selector === '.Result__body .Products__items .Product') return yahooCards;
       if (selector === '#search_result .item_box .item') return cards;
-      if (selector === '#content .container.main_container > .container > .wrapper > .boxB') return mobileCards;
+      if (selector === 'div.container.main_container > .container > .wrapper > .boxB') return mobileCards;
       return [];
     },
   };
@@ -1344,4 +1344,38 @@ test('Yahoo structure sample recognizes the auction detail host and masks its au
   assert.equal(reply.status, 'structure');
   assert.equal(reply.payload.path, '/jp/auction/{ID}');
   assert.doesNotMatch(JSON.stringify(reply), /PrivateID|PrivateValue/);
+});
+
+test('Surugaya resolves alternate title link forms on the official HTTPS site', () => {
+  const result = extract({ cards: [
+    card('Offer', '//www.suruga-ya.jp/product/other/12345'),
+    card('Product', 'product/detail/67890'),
+  ] });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(JSON.parse(result.payload).items.map(item => item.href), [
+    'https://www.suruga-ya.jp/product/other/12345',
+    'https://www.suruga-ya.jp/product/detail/67890',
+  ]);
+  for (const href of ['//example.test/product/other/12345', 'javascript:void(0)', '#detail']) {
+    assert.equal(extract({ cards: [card('Invalid', href)] }).status, 'invalid-cards');
+  }
+});
+
+test('Surugaya can verify visible results before unrelated page resources finish', () => {
+  const sample = { url: pageURL, kind: 'search-readiness', matchesTask: true };
+  const read = ({ state = 'interactive', cards = [], notices = [], markers = [], includeResults = false }) =>
+    extractMarketplace('SURUGAYA', pageURL, {
+      readyState: state,
+      querySelector: () => null,
+      querySelectorAll: selector => selector.startsWith('#challenge-form') ? markers :
+        selector.startsWith('#search_header') ? notices : selector === '#search_result .item_box .item' ? cards : [],
+    }, { ...sample, includeResults });
+  const cards = [card('Visible product')];
+  assert.deepEqual(read({ cards }), { status: 'ready' });
+  const captured = read({ cards, includeResults: true });
+  assert.equal(captured.status, 'ready');
+  assert.equal(JSON.parse(captured.payload).items[0].name, 'Visible product');
+  assert.equal(read({ state: 'loading', cards }).status, 'sample-loading');
+  assert.equal(read({ cards, markers: [node('', false)] }).status, 'verification');
+  assert.equal(read({ notices: [node('該当件数：０件')] }).status, 'sample-loading');
 });
