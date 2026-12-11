@@ -2,14 +2,14 @@
   "expo": {
     "name": "谷子猎手",
     "slug": "goods-hunter",
-    "version": "0.3.37",
+    "version": "0.3.38",
     "icon": "./assets/menma-logo.png",
     "platforms": ["android", "web"],
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.honmameiko.goodshunter",
-      "versionCode": 42,
+      "versionCode": 43,
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.READ_MEDIA_IMAGES",
