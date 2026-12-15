@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -70,16 +71,46 @@ func (s *Store) AcceptSnapshotUpdate(ctx context.Context, w model.Watcher, next 
 }
 
 type DiscoveryUpdate struct {
-	Cursor         uint64                 `json:"cursor,string"`
-	Alerts         int                    `json:"alerts"`
-	TrackingChange *TrackingChangePreview `json:"trackingChange,omitempty"`
+	Cursor         uint64             `json:"cursor,string"`
+	Alerts         int                `json:"alerts"`
+	Previews       []DiscoveryPreview `json:"previews,omitempty"`
+	TrackingChange *DiscoveryPreview  `json:"trackingChange,omitempty"` // Older Android clients.
 }
 
-type TrackingChangePreview struct {
+type DiscoveryPreview struct {
 	Site               model.Site               `json:"site"`
 	Name               string                   `json:"name"`
 	Price              string                   `json:"price,omitempty"`
+	PriceChange        bool                     `json:"priceChange,omitempty"`
+	ListingUpdate      bool                     `json:"listingUpdate,omitempty"`
 	AvailabilityChange model.AvailabilityChange `json:"availabilityChange,omitempty"`
+}
+
+const discoveryPreviewLimit = 5
+
+func previewText(text string, limit int) string {
+	line := strings.Join(strings.Fields(text), " ")
+	for offset := range line {
+		if limit == 0 {
+			return line[:offset] + "…"
+		}
+		limit--
+	}
+	return line
+}
+
+func discoveryPreview(site model.Site, item model.Item) DiscoveryPreview {
+	preview := DiscoveryPreview{
+		Site: site, Name: previewText(item.Name, 200), PriceChange: item.PriceChange,
+		ListingUpdate: item.ListingUpdate, AvailabilityChange: item.AvailabilityChange,
+	}
+	if preview.Name == "" {
+		preview.Name = "未命名商品"
+	}
+	if item.ListingUpdate || item.PriceChange || item.AvailabilityChange != "" {
+		preview.Price = previewText(item.Price, 120)
+	}
+	return preview
 }
 
 func (s *Store) DiscoveryUpdate(ctx context.Context, owner string, after *uint64) (DiscoveryUpdate, error) {
@@ -91,33 +122,41 @@ func (s *Store) DiscoveryUpdate(ctx context.Context, owner string, after *uint64
 	const notify = "viewed=0 AND JSON_UNQUOTE(JSON_EXTRACT(item,'$.notify'))='true'"
 	const availability = "JSON_UNQUOTE(JSON_EXTRACT(item,'$.AvailabilityChange')) IN ('restocked','sold_out')"
 	const price = "JSON_UNQUOTE(JSON_EXTRACT(item,'$.PriceChange'))='true'"
-	var trackedID uint64
-	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0),"+
-		" COUNT(CASE WHEN "+notify+" THEN 1 END),"+
-		" COALESCE(MAX(CASE WHEN "+notify+" AND "+availability+" THEN id END),"+
-		" MAX(CASE WHEN "+notify+" AND "+price+" THEN id END),0)"+
-		" FROM active_search_product WHERE userEmail=? AND id>?", owner, *after).Scan(&update.Cursor, &update.Alerts, &trackedID)
-	if update.Cursor == 0 {
-		update.Cursor = *after
-	}
-	if err != nil || trackedID == 0 {
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),?), COUNT(CASE WHEN "+notify+" THEN 1 END)"+
+		" FROM active_search_product WHERE userEmail=? AND id>?", *after, owner, *after).Scan(&update.Cursor, &update.Alerts)
+	if err != nil || update.Alerts == 0 {
 		return update, err
 	}
-	var site model.Site
-	var tracked []byte
-	err = s.db.QueryRowContext(ctx, "SELECT site,item FROM active_search_product WHERE id=? AND userEmail=? AND viewed=0",
-		trackedID, owner).Scan(&site, &tracked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return update, nil
-	}
+	// Keep previews inside this cursor window, with stock and price changes first.
+	rows, err := s.db.QueryContext(ctx, "SELECT site,item FROM active_search_product"+
+		" WHERE userEmail=? AND id>? AND id<=? AND "+notify+
+		" ORDER BY CASE WHEN "+availability+" THEN 0 WHEN "+price+" THEN 1 ELSE 2 END,id DESC LIMIT ?",
+		owner, *after, update.Cursor, discoveryPreviewLimit)
 	if err != nil {
 		return update, err
 	}
-	var item model.Item
-	if json.Unmarshal(tracked, &item) == nil {
-		update.TrackingChange = &TrackingChangePreview{Site: site, Name: item.Name, Price: item.Price, AvailabilityChange: item.AvailabilityChange}
+	defer rows.Close()
+	for rows.Next() {
+		var site model.Site
+		var payload []byte
+		if err := rows.Scan(&site, &payload); err != nil {
+			return update, err
+		}
+		var item model.Item
+		if err := json.Unmarshal(payload, &item); err != nil {
+			return update, err
+		}
+		preview := discoveryPreview(site, item)
+		update.Previews = append(update.Previews, preview)
+		if update.TrackingChange == nil && (item.AvailabilityChange != "" || item.PriceChange) {
+			update.TrackingChange = &preview
+		}
 	}
-	return update, nil
+	// The App may have marked the products viewed between the two reads.
+	if len(update.Previews) < discoveryPreviewLimit {
+		update.Alerts = len(update.Previews)
+	}
+	return update, rows.Err()
 }
 
 func (s *Store) ActiveProducts(ctx context.Context, owner string) ([]ActiveProduct, error) {

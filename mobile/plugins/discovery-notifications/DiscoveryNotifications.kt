@@ -42,6 +42,60 @@ private const val ALERT_CHANNEL = "goods-hunter-discoveries"
 private const val SERVICE_NOTIFICATION = 731
 private const val PRODUCT_NOTIFICATION = 732
 
+internal data class DiscoveryAlert(val title: String, val name: String, val expanded: String)
+
+private val lineBreaks = Regex("""[\s\p{Z}\p{Cc}]+""")
+
+private fun JSONObject.alertLine(key: String, limit: Int): String {
+  val line = optString(key).replace(lineBreaks, " ").trim()
+  return if (line.codePointCount(0, line.length) <= limit) line else line.substring(0, line.offsetByCodePoints(0, limit)) + "…"
+}
+
+private fun JSONObject.discoveryAlert(legacy: Boolean = false): DiscoveryAlert {
+  val site = alertLine("site", 40)
+  val source = when (site) {
+    "Surugaya" -> "骏河屋"
+    "Xianyu" -> "闲鱼"
+    "Yahoo" -> "Yahoo! オークション"
+    "YahooFleamarket" -> "Yahoo! フリマ"
+    else -> site.ifBlank { "谷子猎手" }
+  }
+  val event = when (optString("availabilityChange")) {
+    "restocked" -> if (site == "Yahoo") "恢复竞拍" else "补货"
+    "sold_out" -> when (site) {
+      "Surugaya" -> "缺货"
+      "Yahoo" -> "竞拍结束"
+      else -> "售出"
+    }
+    else -> when {
+      legacy || optBoolean("priceChange") -> "价格变动"
+      optBoolean("listingUpdate") -> "商品动态"
+      else -> "新发现"
+    }
+  }
+  val name = alertLine("name", 200).ifBlank { "未命名商品" }
+  val price = alertLine("price", 120)
+  return DiscoveryAlert("$source · $event", name, if (price.isEmpty()) name else "$name\n$price")
+}
+
+internal fun discoveryAlerts(data: JSONObject): List<DiscoveryAlert> {
+  val count = data.getInt("alerts")
+  if (count <= 0) return emptyList()
+  val previews = data.optJSONArray("previews")
+  val alerts = buildList {
+    if (previews != null) {
+      for (i in 0 until minOf(count, previews.length(), 5)) {
+        previews.optJSONObject(i)?.let { add(it.discoveryAlert()) }
+      }
+    }
+    if (isEmpty()) data.optJSONObject("trackingChange")?.let { add(it.discoveryAlert(legacy = true)) }
+  }
+  if (alerts.isNotEmpty()) return alerts
+  // Servers predating product previews only report a count for new listings.
+  val body = "收到 ${count} 条商品动态"
+  return listOf(DiscoveryAlert("谷子猎手 · 商品动态", body, body))
+}
+
 private data class DiscoverySession(val origin: String, val token: String, val cursor: String? = null) {
   fun matches(other: DiscoverySession) = origin == other.origin && token == other.token
 }
@@ -188,18 +242,33 @@ class DiscoveryNotificationService : Service() {
       .setContentIntent(pending).setVisibility(Notification.VISIBILITY_PRIVATE)
   }
 
-  private data class TrackingChange(val site: String, val name: String, val price: String, val availabilityChange: String) {
-    fun label() = when (availabilityChange) {
-      "restocked" -> if (site == "Yahoo") "恢复竞拍" else "补货"
-      "sold_out" -> when (site) {
-        "Surugaya" -> "缺货"
-        "Yahoo" -> "竞拍结束"
-        else -> "售出"
+  @Suppress("DEPRECATION")
+  private fun postAlerts(update: Update) {
+    val notifications = manager(this)
+    val group = "discovery-${update.cursor}"
+    val grouped = update.alerts.size > 1
+    val remaining = update.total - update.alerts.size
+    update.alerts.forEachIndexed { index, alert ->
+      val builder = notification(ALERT_CHANNEL, alert.title, alert.name)
+        .setStyle(Notification.BigTextStyle().bigText(alert.expanded))
+        .setAutoCancel(true).setOnlyAlertOnce(true)
+      if (index == 0 && remaining > 0) builder.setSubText("共 ${update.total} 条动态")
+      if (grouped) {
+        builder.setGroup(group).setSortKey(index.toString())
+        if (Build.VERSION.SDK_INT >= 26) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        else builder.setDefaults(0).setPriority(Notification.PRIORITY_DEFAULT)
       }
-      else -> "价格变动"
+      notifications.notify(if (grouped) "$group-$index" else group, PRODUCT_NOTIFICATION, builder.build())
     }
+    if (!grouped) return
+    val first = update.alerts.first()
+    val summary = notification(ALERT_CHANNEL, first.title, first.name)
+      .setGroup(group).setGroupSummary(true).setNumber(update.total).setSubText("共 ${update.total} 条动态")
+      .setAutoCancel(true).setOnlyAlertOnce(true)
+    notifications.notify(group, PRODUCT_NOTIFICATION, summary.build())
   }
-  private data class Update(val cursor: String, val alerts: Int, val trackingChange: TrackingChange?)
+
+  private data class Update(val cursor: String, val total: Int, val alerts: List<DiscoveryAlert>)
   private class ExpiredSession : IOException()
 
   private inner class DiscoveryReceiver(val session: DiscoverySession) : Runnable {
@@ -231,18 +300,7 @@ class DiscoveryNotificationService : Service() {
           }
           if (update.cursor != cursor) {
             val saved = DiscoverySessionStore.advance(context, session, update.cursor) {
-              if (cursor != null && update.alerts > 0) {
-                val change = update.trackingChange
-                val title = "谷子猎手 · ${change?.label() ?: "商品动态"}"
-                val body = change?.let {
-                  listOfNotNull(it.name, it.price.takeIf(String::isNotBlank),
-                    "另有 ${update.alerts - 1} 条动态".takeIf { update.alerts > 1 }).joinToString("\n")
-                }
-                  ?: "收到 ${update.alerts} 条商品动态，点此查看。"
-                val alert = notification(ALERT_CHANNEL, title, body).setAutoCancel(true).setOnlyAlertOnce(true)
-                if (change != null) alert.setStyle(Notification.BigTextStyle().bigText(body))
-                manager(context).notify("discovery-${update.cursor}", PRODUCT_NOTIFICATION, alert.build())
-              }
+              if (cursor != null && update.alerts.isNotEmpty()) postAlerts(update)
             }
             if (!saved) return
           }
@@ -281,15 +339,7 @@ class DiscoveryNotificationService : Service() {
         val data = reply.getJSONObject("data")
         val next = data.getString("cursor")
         check(next.matches(Regex("[0-9]{1,20}")))
-        val trackingChange = data.optJSONObject("trackingChange")?.let {
-          val name = it.optString("name").take(200)
-          val price = it.optString("price").take(120)
-          val availability = it.optString("availabilityChange")
-          if (name.isNotBlank() && (price.isNotBlank() || availability in setOf("restocked", "sold_out"))) {
-            TrackingChange(it.optString("site"), name, price, availability)
-          } else null
-        }
-        return Update(next, data.getInt("alerts"), trackingChange)
+        return Update(next, data.getInt("alerts"), discoveryAlerts(data))
       } finally {
         request.disconnect()
         connection = null

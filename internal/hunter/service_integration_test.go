@@ -152,7 +152,8 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	default:
 	}
 	cursor := expectAlerts(t, db, owner, 0, 1)
-	if got := <-waits; got.err != nil || got.update.Cursor != cursor || got.update.Alerts != 1 {
+	if got := <-waits; got.err != nil || got.update.Cursor != cursor || got.update.Alerts != 1 ||
+		len(got.update.Previews) != 1 || got.update.Previews[0].Site != model.Mercari || got.update.Previews[0].Name != "New item" {
 		t.Fatalf("waiting App result = %+v (%v)", got.update, got.err)
 	}
 	var recorded int
@@ -166,6 +167,16 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	run(model.Xianyu, xianyuID)
 	run(model.Xianyu, xianyuID)
 	cursor = expectAlerts(t, db, owner, cursor, 1)
+	var zero uint64
+	batch, err := db.DiscoveryUpdate(ctx, owner, &zero)
+	if err != nil || batch.Cursor != cursor || batch.Alerts != 2 || batch.TrackingChange != nil ||
+		len(batch.Previews) != 2 || batch.Previews[0].Site != model.Xianyu || batch.Previews[0].Name != "<商品> 完整标题" ||
+		batch.Previews[1].Site != model.Mercari || batch.Previews[1].Name != "New item" {
+		t.Fatalf("cross-site notification previews = %+v (%v)", batch, err)
+	}
+	if initial, err := db.DiscoveryUpdate(ctx, owner, nil); err != nil || initial.Cursor != cursor || len(initial.Previews) != 0 {
+		t.Fatalf("initial sync replayed old notifications: %+v (%v)", initial, err)
+	}
 	products, err := db.ActiveProducts(ctx, owner)
 	if err != nil || len(products) != 2 || products[0].Item.Image != "https://img.alicdn.com/fixture.jpg" ||
 		products[0].Item.SearchPrice(model.Xianyu) != "人民币 ¥14.99" || products[0].Item.Name != "<商品> 完整标题" {
@@ -409,6 +420,7 @@ func checkPriceTracking(t *testing.T, s *Service, collector *fixtureCollector, s
 	s.run(ctx, j, j.generation)
 	update, err := s.db.DiscoveryUpdate(ctx, owner, &cursor)
 	if err != nil || update.Alerts != 1 || update.TrackingChange == nil || update.TrackingChange.Site != model.Yahoo ||
+		len(update.Previews) != 1 || update.Previews[0] != *update.TrackingChange || !update.Previews[0].PriceChange ||
 		update.TrackingChange.Name != "Auction fixture" || update.TrackingChange.Price != "¥1000 → ¥1200" {
 		t.Fatalf("auction update = %+v (%v)", update, err)
 	}
@@ -503,8 +515,15 @@ func checkStockTracking(t *testing.T, s *Service, collector *fixtureCollector, o
 	}
 	batch, err := s.db.DiscoveryUpdate(ctx, owner, &before.Cursor)
 	if err != nil || batch.Alerts != 5 || batch.Cursor != cursor || batch.TrackingChange == nil ||
+		len(batch.Previews) != 5 || batch.Previews[0] != *batch.TrackingChange ||
 		batch.TrackingChange.AvailabilityChange != model.ListingRestocked {
 		t.Fatalf("reconnect lost a status transition or its preview: %+v (%v)", batch, err)
+	}
+	var zero uint64
+	all, err := s.db.DiscoveryUpdate(ctx, owner, &zero)
+	if err != nil || all.Alerts <= 5 || len(all.Previews) != 5 || all.Cursor != cursor ||
+		all.Previews[0].AvailabilityChange != model.ListingRestocked {
+		t.Fatalf("large reconnect batch lost its count, cursor or stock preview: %+v (%v)", all, err)
 	}
 	products, err := s.ActiveProducts(ctx, owner)
 	if err != nil || len(products) == 0 || !products[0].Item.PriceChange ||
@@ -519,7 +538,7 @@ func checkStockTracking(t *testing.T, s *Service, collector *fixtureCollector, o
 func expectAlerts(t *testing.T, db *store.Store, owner string, after uint64, want int) uint64 {
 	t.Helper()
 	update, err := db.DiscoveryUpdate(t.Context(), owner, &after)
-	if err != nil || update.Alerts != want || (want > 0 && update.Cursor <= after) {
+	if err != nil || update.Alerts != want || len(update.Previews) != min(want, 5) || (want > 0 && update.Cursor <= after) {
 		t.Fatalf("discovery update after %d = %+v, want %d alerts (%v)", after, update, want, err)
 	}
 	return update.Cursor
@@ -592,7 +611,11 @@ func checkActiveSearch(t *testing.T, s *Service, collector *fixtureCollector, se
 	if products, err = s.ActiveProducts(ctx, owner); err != nil || len(products) != 2 || len(sender.outbox) != outbox {
 		t.Fatalf("scheduled scan did not deliver to the app: %v, %v", products, err)
 	}
-	cursor = expectAlerts(t, s.db, owner, cursor, 1)
+	update, err := s.db.DiscoveryUpdate(ctx, owner, &cursor)
+	if err != nil || update.Alerts != 1 || len(update.Previews) != 1 || update.Previews[0].Name != "Scheduled discovery" {
+		t.Fatalf("notification included manual results: %+v (%v)", update, err)
+	}
+	cursor = update.Cursor
 	collector.search = func(model.Site, model.Condition) ([]model.Item, error) {
 		return []model.Item{{ID: "m-scheduled-app", Name: "Previously discovered"}, {ID: "m-passive", Name: "Passive discovery"}}, nil
 	}
