@@ -145,12 +145,14 @@ class PhoneSearchCheckActivity : Activity() {
     private var loaded = false
     private var pageFinished = false
     private var httpStatus = 0
+    private var verificationPending = false
     private var checkingYahooAccount = site == PhoneSite.YAHOO && requiresYahooLogin && yahooAccountStatus == null
     private var readyAddress: String? = null
     private var latestStatus = ""
     private var completed = false
     private val probe = Runnable { inspectPage() }
     private val timeout = Runnable {
+      if (verificationPending) return@Runnable finishPage("verification")
       finishPage(httpFailure() ?: when {
         !loaded -> "timeout"
         checkingYahooAccount -> "auth-unconfirmed"
@@ -173,6 +175,7 @@ class PhoneSearchCheckActivity : Activity() {
           loaded = false
           pageFinished = false
           httpStatus = 0
+          verificationPending = false
           readyAddress = null
           latestStatus = ""
           handler.removeCallbacks(probe)
@@ -181,7 +184,9 @@ class PhoneSearchCheckActivity : Activity() {
 
         override fun onPageCommitVisible(view: WebView, address: String) = documentAvailable(view, address)
         override fun onPageFinished(view: WebView, address: String) {
-          if (view.url == address) pageFinished = true
+          if (view.url != address) return
+          pageFinished = true
+          if (verificationPending) return finishPage("verification")
           documentAvailable(view, address)
         }
 
@@ -191,8 +196,8 @@ class PhoneSearchCheckActivity : Activity() {
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
           if (!request.isForMainFrame) return
-          if (isCloudflareChallenge(response.responseHeaders)) finishPage("verification")
-          else httpStatus = response.statusCode
+          httpStatus = response.statusCode
+          if (isCloudflareChallenge(response.responseHeaders)) awaitVerificationPage()
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -228,15 +233,23 @@ class PhoneSearchCheckActivity : Activity() {
       return true
     }
 
+    // Receiving a challenge header is not the end of a navigation. Do not run any more
+    // probes on this document. A new navigation clears the flag but not the task deadline.
+    private fun awaitVerificationPage() {
+      verificationPending = true
+      handler.removeCallbacks(probe)
+      if (pageFinished) finishPage("verification")
+    }
+
     private fun documentAvailable(view: WebView, address: String) {
-      if (completed || view.url != address) return
+      if (completed || verificationPending || view.url != address) return
       if (loaded) return
       loaded = true
       handler.post(probe)
     }
 
     private fun inspectPage() {
-      if (completed || !loaded || isFinishing || isDestroyed) return
+      if (completed || verificationPending || !loaded || isFinishing || isDestroyed) return
       val address = browser.url ?: return
       val pageGeneration = generation
       val includeResults = batch != null && !checkingYahooAccount && readyAddress == address
@@ -251,12 +264,12 @@ class PhoneSearchCheckActivity : Activity() {
       }
       try {
         browser.evaluateJavascript("$script($MAX_RESULT_CHARS,$sample,\"${site.name}\")") { raw ->
-          if (completed || isFinishing || isDestroyed || generation != pageGeneration) return@evaluateJavascript
+          if (completed || verificationPending || isFinishing || isDestroyed || generation != pageGeneration) return@evaluateJavascript
           if (browser.url == address) {
             val reply = if (includeResults) decodeExtractionReply(raw) else decodeDiagnosticReply(raw)
             latestStatus = reply?.optString(SEARCH_STATUS).orEmpty()
             when (latestStatus) {
-              "verification" -> return@evaluateJavascript finishPage("verification")
+              "verification" -> return@evaluateJavascript awaitVerificationPage()
               "login" -> return@evaluateJavascript finishPage("login")
               "ready" -> {
                 // Surugaya and ordinary Yahoo listings can be verified while other resources are still loading.

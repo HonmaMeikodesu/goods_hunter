@@ -97,7 +97,7 @@ export function PhoneSearchDialog({ groups, browser, onSearch, onClose }: {
   }
 
   async function prepare(task: PhoneSearchChoice) {
-    const checked = await recheckSite(task, unfinished, browser);
+    const checked = await recheckSite(task, unfinished, browser, results?.[task.key]?.status);
     if (!checked) return;
     setResults(previous => ({
       ...previous,

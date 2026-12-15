@@ -18,6 +18,7 @@ type PhoneSearchPage = { url: string; requiresYahooLogin: boolean };
 export type PhoneSearchBrowser = {
   check(pages: PhoneSearchPage[]): Promise<PhoneSearchCheck[] | null>;
   prepare(url: string): Promise<true | null>;
+  prepareVerification?(url: string): Promise<true | null>;
   runBatch(pages: (PhoneSearchPage & { site: Site; id: string })[], server: string, token: string):
     Promise<PhoneSearchOutcome[] | null>;
 };
@@ -69,8 +70,12 @@ export function phoneSearchGroups(groups: SiteTasks[]): PhoneSearchGroup[] {
   });
 }
 
-export async function recheckSite(task: PhoneSearchChoice, unfinished: PhoneSearchChoice[], browser: PhoneSearchBrowser) {
-  if (!await browser.prepare(task.url)) return null;
+export async function recheckSite(task: PhoneSearchChoice, unfinished: PhoneSearchChoice[], browser: PhoneSearchBrowser,
+  status?: PhoneTaskState['status']) {
+  const prepared = task.site === 'Surugaya' && status === 'verification' && browser.prepareVerification
+    ? await browser.prepareVerification(task.url)
+    : await browser.prepare(task.url);
+  if (!prepared) return null;
   return checkSelectedPhoneTasks(unfinished.filter(other => other.site === task.site), pages => browser.check(pages));
 }
 

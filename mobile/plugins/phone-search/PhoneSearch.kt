@@ -50,6 +50,7 @@ private const val MAX_EXTRACTION_REPLY_CHARS = MAX_RESULT_CHARS * 2 + 2048
 private const val MAX_DIAGNOSTIC_REPLY_CHARS = 8192
 private const val MAX_LINK_DIAGNOSTICS = 6
 private const val SEARCH_URL = "searchUrl"
+private const val VERIFICATION_ONLY = "verificationOnly"
 internal const val SEARCH_URLS = "searchUrls"
 internal const val SEARCH_CHECKS = "searchChecks"
 internal const val SEARCH_STATUS = "status"
@@ -947,13 +948,20 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
   }
 
   @ReactMethod
-  fun prepare(url: String, promise: Promise) {
-    if (phoneSite(url) == null) {
+  fun prepare(url: String, promise: Promise) = openPreparation(url, false, promise)
+
+  @ReactMethod
+  fun prepareVerification(url: String, promise: Promise) = openPreparation(url, true, promise)
+
+  private fun openPreparation(url: String, verificationOnly: Boolean, promise: Promise) {
+    val site = phoneSite(url)
+    if (site == null || (verificationOnly && site != PhoneSite.SURUGAYA)) {
       promise.reject("phone_search_url", "搜索链接无效。")
       return
     }
     launch(REQUEST_PHONE_PREPARATION, promise) { activity ->
       Intent(activity, PhoneSearchActivity::class.java).putExtra(SEARCH_URL, url)
+        .putExtra(VERIFICATION_ONLY, verificationOnly)
     }
   }
 
@@ -1046,6 +1054,7 @@ class PhoneSearchActivity : Activity() {
   private lateinit var site: PhoneSite
   private lateinit var script: String
   private var desktopMode = true
+  private var verificationOnly = false
   private val pageModeKey get() = "desktop-${site.name}"
   private var layoutPage: String? = null
   private var layoutRevision = 0
@@ -1075,6 +1084,7 @@ class PhoneSearchActivity : Activity() {
       return
     }
     site = selectedSite
+    verificationOnly = site == PhoneSite.SURUGAYA && intent.getBooleanExtra(VERIFICATION_ONLY, false)
     desktopMode = getPreferences(MODE_PRIVATE).getBoolean(pageModeKey, true)
     script = assets.open("search-results.js").bufferedReader().use { it.readText().trim() }
     browser = WebView(this)
@@ -1108,15 +1118,19 @@ class PhoneSearchActivity : Activity() {
       }
     }
     actions.addView(completePreparation)
-    pageMode = Button(this).apply { setOnClickListener { choosePageMode() } }
-    actions.addView(pageMode)
+    if (!verificationOnly) {
+      pageMode = Button(this).apply { setOnClickListener { choosePageMode() } }
+      actions.addView(pageMode)
+      showPageMode()
+    }
     root.addView(actions)
     message = TextView(this).apply {
       setTextAppearance(android.R.style.TextAppearance_Material_Body1)
       setTextColor(getColor(R.color.goods_hunter_on_surface_variant))
       val padding = resources.getDimensionPixelSize(R.dimen.goods_hunter_space_12)
       setPaddingRelative(padding, 0, padding, padding)
-      text = "正在打开${site.displayName}搜索页…"
+      text = if (verificationOnly) "请在网页内完成验证，看到搜索结果后点「完成并复检」。"
+        else "正在打开${site.displayName}搜索页…"
     }
     root.addView(message)
     searchCheck = Button(this).apply {
@@ -1164,7 +1178,6 @@ class PhoneSearchActivity : Activity() {
       true
     }
     configureBrowser()
-    showPageMode()
     loadSearchPage(taskPageURL())
   }
 
@@ -1265,6 +1278,9 @@ class PhoneSearchActivity : Activity() {
       }
 
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+        // A verification page can navigate repeatedly at the task URL. Leave its viewport
+        // and toolbar stable until the user explicitly requests a separate recheck.
+        if (verificationOnly) return
         navigation++
         resetPageLayout()
         yahooDocumentRedirect = null
@@ -1294,7 +1310,7 @@ class PhoneSearchActivity : Activity() {
       }
 
       override fun onPageFinished(view: WebView, url: String) {
-        if (isFinishing || loadFailed || url != view.url || !completePreparation.isEnabled) return
+        if (verificationOnly || isFinishing || loadFailed || url != view.url || !completePreparation.isEnabled) return
         if (site == PhoneSite.YAHOO) {
           if (yahooBlockedNavigation != null) return
           val page = Uri.parse(url)
@@ -1339,7 +1355,7 @@ class PhoneSearchActivity : Activity() {
       override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
         if (!request.isForMainFrame) return
         if (isCloudflareChallenge(response.responseHeaders)) {
-          failLoading("请在网页内完成 Cloudflare 人工验证，再点「完成并复检」。")
+          if (!verificationOnly) failLoading("请在网页内完成 Cloudflare 人工验证，再点「完成并复检」。")
           return
         }
         when (response.statusCode) {
@@ -1352,7 +1368,7 @@ class PhoneSearchActivity : Activity() {
 
   private fun failLoading(reason: String = "${site.displayName}页面加载失败，可点「回到搜索」重试。") {
     loadFailed = true
-    resetPageLayout()
+    if (!verificationOnly) resetPageLayout()
     if (structurePage != null) {
       stopStructurePicking()
       completePreparation.isEnabled = true

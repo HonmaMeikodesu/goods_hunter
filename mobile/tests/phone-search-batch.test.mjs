@@ -62,6 +62,26 @@ test('cancelling or receiving a partial native response cannot make any remainin
   await assert.rejects(() => checkSelectedPhoneTasks(groups[0].tasks, async () => ['ready']), /检查结果不完整/);
 });
 
+test('only an explicit Surugaya verification opens the plain manual page, with no recheck on cancel', async () => {
+  const choices = phoneSearchGroups([
+    { site: 'Surugaya', tasks: [task('s', 'https://www.suruga-ya.jp/search?category=1')] },
+    { site: 'Xianyu', tasks: [task('x', 'https://www.goofish.com/search?q=figure')] },
+  ]).flatMap(group => group.tasks);
+  const [s, x] = choices;
+  const opened = [];
+  const browser = {
+    prepare: async url => { opened.push(['normal', url]); return null; },
+    prepareVerification: async url => { opened.push(['manual', url]); return null; },
+    check: () => assert.fail('cancel must not start another navigation'),
+    runBatch: () => assert.fail('manual verification must never trigger an upload'),
+  };
+  await recheckSite(s, choices, browser, 'verification');
+  await recheckSite(s, choices, browser, 'invalid-cards');
+  await recheckSite(x, choices, browser, 'login');
+  await recheckSite(x, choices, browser, 'verification');
+  assert.deepEqual(opened, [['manual', s.url], ['normal', s.url], ['normal', x.url], ['normal', x.url]]);
+});
+
 test('manual verification rechecks just that site and leaves extraction for the batch button', async () => {
   const [surugaya, xianyu] = phoneSearchGroups([
     { site: 'Surugaya', tasks: [task('a', 'https://www.suruga-ya.jp/search?category=1'),
@@ -72,6 +92,10 @@ test('manual verification rechecks just that site and leaves extraction for the 
   const checks = [];
   const browser = {
     prepare: async () => true,
+    prepareVerification: async url => {
+      assert.equal(url, surugaya.tasks[0].url);
+      return true;
+    },
     check: async pages => {
       checks.push(pages.map(page => page.url));
       return pages.map(() => 'ready');
@@ -79,12 +103,13 @@ test('manual verification rechecks just that site and leaves extraction for the 
     runBatch: () => assert.fail('verification must not extract or sync'),
   };
   const verified = {
-    ...await recheckSite(surugaya.tasks[0], pending, browser),
+    ...await recheckSite(surugaya.tasks[0], pending, browser, 'verification'),
     ...await recheckSite(xianyu.tasks[0], pending, browser),
   };
   assert.deepEqual(checks, [surugaya.tasks.map(t => t.url), xianyu.tasks.map(t => t.url)]);
   assert.deepEqual(pending.map(t => verified[t.key]), ['ready', 'ready', 'ready']);
   browser.prepare = async () => null;
-  assert.equal(await recheckSite(surugaya.tasks[0], pending, browser), null);
+  delete browser.prepareVerification;
+  assert.equal(await recheckSite(surugaya.tasks[0], pending, browser, 'verification'), null);
   assert.equal(checks.length, 2);
 });
