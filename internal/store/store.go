@@ -94,7 +94,6 @@ func (s *Store) Check(ctx context.Context) error {
 		"SELECT userEmail,loginState,expiredAt FROM login_state LIMIT 0",
 		"SELECT site,watcherId,outcome,completedAt FROM search_scan_record LIMIT 0",
 		"SELECT userEmail,site,watcherId,completedAt FROM last_phone_search LIMIT 0",
-		"SELECT userEmail FROM active_search_mode LIMIT 0",
 		"SELECT id,userEmail,site,itemId,item,foundAt,viewed FROM active_search_product LIMIT 0",
 	}
 	for _, site := range model.Sites {

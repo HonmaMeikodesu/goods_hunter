@@ -251,7 +251,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	if changed, err := cache.Expire(t.Context(), sessionKey, time.Hour).Result(); err != nil || !changed {
 		t.Fatalf("could not set the legacy App session TTL: %v", err)
 	}
-	call("POST", mobile+"scan", "application/json", `{}`, nil, 400, "040002", token)
+	call("POST", mobile+"scan", "application/json", `{}`, nil, 200, "200", token)
 	assertPersistent()
 	rotated := cfg
 	rotated.Mobile.Code = connectionCode + "-rotated"
@@ -271,7 +271,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	call("POST", mobile+"scan", "application/json", `{}`, nil, 200, "200", token)
 	state := call("GET", mobile+"state", "", "", nil, 200, "200", token)
 	if state.Header().Get("Cache-Control") != "no-store" || !strings.Contains(state.Body.String(), `"active":true`) {
-		t.Fatal("mobile mode was not saved or the response allows caching")
+		t.Fatal("legacy search capability missing or response allows caching")
 	}
 	for _, task := range []model.Watcher{
 		{Site: model.Surugaya, Owner: legacyEmail, Condition: `{"keyword":"限定 版","adultMode":true,"adultOnly":true}`},
@@ -411,17 +411,15 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer auth.LogoutMobile(t.Context(), connectionCode, otherToken)
-	call("POST", mobile+"mode", "application/json", `{"active":true}`, nil, 200, "200", otherToken)
 	call("POST", mobile+"phone-search", "application/json", phoneImport, nil, 400, "030503", otherToken)
 	wrongPage := phoneTask.SearchURL + "&page=2"
 	call("POST", mobile+"phone-search", "application/json", phoneBody(wrongPage, productPath), nil, 400, "040004", token)
 	call("POST", mobile+"phone-search", "application/json", phoneBody(phoneTask.SearchURL, "https://example.invalid"+productPath), nil, 400, "040004", token)
 	call("POST", mobile+"mode", "application/json", `{"active":false}`, nil, 200, "200", token)
-	call("POST", mobile+"phone-search", "application/json", phoneImport, nil, 400, "040002", token)
 	if last, err := db.LastPhoneSearches(t.Context(), legacyEmail); err != nil || len(last) != 0 {
 		t.Fatalf("failed phone execution recorded a completion: %+v (%v)", last, err)
 	}
-	call("POST", mobile+"mode", "application/json", `{"active":true}`, nil, 200, "200", token)
+	// A legacy mode-off request must not prevent an upload.
 	emptyBody, _ := json.Marshal(map[string]any{"taskId": emptyPhoneTask.ID, "pageUrl": emptyPhoneTask.SearchURL, "items": []market.PhoneSearchItem{}})
 	emptyResults := call("POST", mobile+"phone-search", "application/json", string(emptyBody), nil, 200, "200", token)
 	if !strings.Contains(emptyResults.Body.String(), `"found":0`) {

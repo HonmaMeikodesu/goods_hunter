@@ -7,6 +7,18 @@ module.exports = config => {
   if (config.android?.package !== packageName) throw new Error('Phone search requires the existing Android package.');
   config = withAndroidManifest(config, mod => {
     const app = mod.modResults.manifest.application[0];
+    const manifest = mod.modResults.manifest;
+    manifest['uses-permission'] ??= [];
+    for (const permission of ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC']) {
+      if (!manifest['uses-permission'].some(item => item.$['android:name'] === permission)) {
+        manifest['uses-permission'].push({ $: { 'android:name': permission } });
+      }
+    }
+    app.service = (app.service ?? []).filter(item => item.$['android:name'] !== '.PhoneSearchService');
+    app.service.push({ $: {
+      'android:name': '.PhoneSearchService', 'android:exported': 'false',
+      'android:foregroundServiceType': 'dataSync', 'android:stopWithTask': 'true',
+    } });
     app.activity ??= [];
     const theme = '@style/GoodsHunterPhoneSearchTheme';
     for (const name of ['.PhoneSearchActivity', '.PhoneSearchCheckActivity']) {
@@ -33,7 +45,7 @@ module.exports = config => {
     const assets = path.join(main, 'assets');
     await mkdir(destination, { recursive: true });
     await mkdir(assets, { recursive: true });
-    for (const name of ['PhoneSearch.kt', 'PhoneSearchCheck.kt']) {
+    for (const name of ['PhoneSearch.kt', 'PhoneSearchCheck.kt', 'PhoneSearchBatch.kt']) {
       await copyFile(path.join(source, name), path.join(destination, name));
     }
     await copyFile(path.join(source, 'search-results.js'), path.join(assets, 'search-results.js'));

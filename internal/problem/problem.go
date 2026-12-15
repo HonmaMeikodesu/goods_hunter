@@ -20,7 +20,6 @@ const (
 	TaskPermission           Code = "030503"
 	DuplicateTask            Code = "030504"
 	InvalidRequest           Code = "040001"
-	ActiveModeOff            Code = "040002"
 	ConnectionCode           Code = "040003"
 	PhoneSearchMismatch      Code = "040004"
 	PriceTrackingLink        Code = "040005"

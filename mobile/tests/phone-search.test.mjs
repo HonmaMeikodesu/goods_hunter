@@ -1379,3 +1379,41 @@ test('Surugaya can verify visible results before unrelated page resources finish
   assert.equal(read({ cards, markers: [node('', false)] }).status, 'verification');
   assert.equal(read({ notices: [node('該当件数：０件')] }).status, 'sample-loading');
 });
+
+test('Cloudflare challenge stage stops Surugaya preflight even with the task URL and cards still rendered', () => {
+  const document = {
+    title: '接続の安全性を確認しています',
+    querySelector: () => null,
+    querySelectorAll: selector => selector.includes('#challenge-stage') ? [node('')] :
+      selector === '#search_result .item_box .item' ? [card('Previous render')] : [],
+  };
+  const sample = { url: pageURL, kind: 'search-readiness', matchesTask: true };
+  const check = extractMarketplace('SURUGAYA', pageURL, document, sample);
+  assert.deepEqual(check, { status: 'verification' });
+  const capture = extractMarketplace('SURUGAYA', pageURL, document, { ...sample, includeResults: true });
+  assert.equal(capture.status, 'verification');
+  assert.equal(capture.payload, undefined);
+});
+
+test('A Cloudflare page challenge blocks both search stages on every supported marketplace', () => {
+  const pages = {
+    SURUGAYA: pageURL,
+    YAHOO: yahooPageURL,
+    MERCARI: 'https://jp.mercari.com/search?keyword=figure',
+    MANDARAKE: 'https://order.mandarake.co.jp/order/listPage/list?keyword=figure',
+    YAHOO_FLEAMARKET: 'https://paypayfleamarket.yahoo.co.jp/search/figure',
+    XIANYU: 'https://www.goofish.com/search?q=figure',
+  };
+  const document = {
+    querySelectorAll: selector => selector.includes('/orchestrate/chl_page/') ? [node('', false)] : [],
+  };
+  for (const [site, url] of Object.entries(pages)) {
+    for (const includeResults of [false, true]) {
+      const result = extractMarketplace(site, url, document, {
+        url, kind: 'search-readiness', matchesTask: true, includeResults,
+      });
+      assert.equal(result.status, 'verification', site);
+      assert.equal(result.payload, undefined, site);
+    }
+  }
+});

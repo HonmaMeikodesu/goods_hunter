@@ -1,6 +1,6 @@
 # Goods Hunter
 
-Goods Hunter schedules marketplace searches and individual listing watches, deduplicates results in MySQL, and delivers passive-mode discoveries in the app. It monitors Mercari, Yahoo Auctions, Surugaya, Mandarake, Yahoo! Flea Market, and Xianyu through the companion collection service.
+Goods Hunter schedules marketplace searches and individual listing watches, deduplicates results in MySQL, and delivers scheduled discoveries to the app with optional Android notifications. Manual searches can supplement scheduled checks. It monitors Mercari, Yahoo Auctions, Surugaya, Mandarake, Yahoo! Flea Market, and Xianyu through the companion collection service.
 
 Use the Go version declared in [go.mod](go.mod).
 

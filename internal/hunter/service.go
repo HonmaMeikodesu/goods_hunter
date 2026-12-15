@@ -376,31 +376,14 @@ func (s *Service) deliverSnapshot(ctx context.Context, j *job, w model.Watcher, 
 	}
 	sold := next.Status == "sold_out"
 	if previous.Status == "" || previous.Status == "invalid" || previous.Price != next.Price || (sold && previous.Status != next.Status) {
-		active, err := s.db.ActiveMode(ctx, w.Owner)
-		if err != nil {
+		if err := s.saveListingUpdate(ctx, w, condition, previous, next); err != nil {
 			return err
 		}
-		if !active {
-			if err := s.deliverPassiveSnapshot(ctx, w, condition, previous, next); err != nil {
-				return err
-			}
-			s.signalDiscoveries(w.Owner)
-			if sold {
-				s.forget(j)
-			}
-			return nil
+		s.signalDiscoveries(w.Owner)
+		if sold {
+			s.forget(j)
 		}
-		message, err := notify.SnapshotMessage(w, condition.DetailSite, previous, next, s.cfg.PublicURL)
-		if err != nil {
-			return err
-		}
-		if err := s.sender.Send(ctx, message); err != nil {
-			return err
-		}
-		if !sold {
-			encoded, _ := json.Marshal(next)
-			return s.db.SaveSnapshot(ctx, w, string(encoded))
-		}
+		return nil
 	}
 	if sold {
 		return s.remove(ctx, j, w.Owner)
@@ -408,7 +391,7 @@ func (s *Service) deliverSnapshot(ctx context.Context, j *job, w model.Watcher, 
 	return nil
 }
 
-func (s *Service) deliverPassiveSnapshot(ctx context.Context, w model.Watcher, condition model.Condition, previous, next model.Snapshot) error {
+func (s *Service) saveListingUpdate(ctx context.Context, w model.Watcher, condition model.Condition, previous, next model.Snapshot) error {
 	item := listingUpdate(condition, next)
 	if previous.Price != "" && next.Price != "" && previous.Price != next.Price {
 		item.Price = previous.Price + " → " + next.Price

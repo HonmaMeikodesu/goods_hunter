@@ -37,17 +37,8 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 			}
 			return nil
 		}
-		if phone {
-			active, err := activeMode(ctx, tx, w.Owner)
-			if err != nil {
-				return err
-			}
-			if !active {
-				return problem.ActiveModeOff
-			}
-			if len(items) == 0 {
-				return rememberPhoneSearch(ctx, tx, w)
-			}
+		if phone && len(items) == 0 {
+			return rememberPhoneSearch(ctx, tx, w)
 		}
 		seen, err := existingIDs(ctx, tx, table, w.ID, items)
 		if err != nil {
@@ -68,14 +59,8 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 			return err
 		}
 		if len(pending) > 0 {
-			var notify bool
-			if !manual && !phone {
-				active, err := activeMode(ctx, tx, w.Owner)
-				if err != nil {
-					return err
-				}
-				notify = !active
-			}
+			// Manual searches already show their results in the app.
+			notify := !manual && !phone
 			saved, err = saveActiveProducts(ctx, tx, w.Owner, w.Site, pending, notify)
 			if err != nil {
 				return err

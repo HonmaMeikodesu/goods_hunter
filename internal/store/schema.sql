@@ -214,12 +214,6 @@ CREATE TABLE IF NOT EXISTS `last_phone_search` (
   FOREIGN KEY (`userEmail`) REFERENCES `user`(`email`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS `active_search_mode` (
-  `userEmail` varchar(255) NOT NULL,
-  PRIMARY KEY (`userEmail`),
-  FOREIGN KEY (`userEmail`) REFERENCES `user`(`email`) ON DELETE CASCADE ON UPDATE CASCADE
-) ENGINE=InnoDB;
-
 CREATE TABLE IF NOT EXISTS `active_search_product` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `userEmail` varchar(255) NOT NULL,

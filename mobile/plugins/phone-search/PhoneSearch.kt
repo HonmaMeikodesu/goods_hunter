@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.json.JSONTokener
 
-private const val REQUEST_PHONE_EXTRACTION = 7416
+private const val REQUEST_PHONE_BATCH = 7416
 private const val REQUEST_PHONE_PREPARATION = 7417
 private const val REQUEST_PHONE_CHECK = 7418
 private const val MAX_SEARCH_URL_CHARS = 4096
@@ -52,7 +52,6 @@ private const val MAX_LINK_DIAGNOSTICS = 6
 private const val SEARCH_URL = "searchUrl"
 internal const val SEARCH_URLS = "searchUrls"
 internal const val SEARCH_CHECKS = "searchChecks"
-internal const val AUTOMATIC_EXTRACTION = "automaticExtraction"
 internal const val SEARCH_STATUS = "status"
 internal const val REQUIRE_YAHOO_LOGIN = "requiresYahooLogin"
 internal const val MAX_PHONE_CHECK_PAGES = 32
@@ -255,6 +254,11 @@ internal fun WebView.configurePhoneSearchSettings() {
     mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
   }
 }
+
+internal fun isCloudflareChallenge(headers: Map<String, String>?): Boolean =
+  headers?.any { (name, value) ->
+    name.equals("cf-mitigated", ignoreCase = true) && value.trim().equals("challenge", ignoreCase = true)
+  } == true
 
 private val knownSortValues = setOf(
   "relavancy(int)", "price:ascending", "price:descending", "modificationTime:descending",
@@ -888,13 +892,19 @@ private fun decodeSearchReply(raw: String?, limit: Int): JSONObject? =
 
 @ReactModule(name = MODULE_NAME)
 class PhoneSearchModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
-  private data class Pending(val requestCode: Int, val promise: Promise)
+  private data class Pending(val requestCode: Int, val promise: Promise, val batch: PhoneSearchBatch?)
   private val pending = AtomicReference<Pending?>(null)
   private val listener = object : BaseActivityEventListener() {
     override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
       val operation = pending.get() ?: return
       if (requestCode != operation.requestCode || !pending.compareAndSet(operation, null)) return
       val promise = operation.promise
+      operation.batch?.let { batch ->
+        if (PhoneSearchBatch.current === batch) PhoneSearchBatch.current = null
+        if (resultCode != Activity.RESULT_OK && batch.results.isEmpty()) promise.resolve(null)
+        else promise.resolve(Arguments.createArray().apply { batch.results.forEach { pushMap(it) } })
+        return
+      }
       if (resultCode != Activity.RESULT_OK) {
         promise.resolve(null)
         return
@@ -906,19 +916,6 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
           if (checks == null) promise.reject("phone_search_result", "网页检查结果缺失。")
           else promise.resolve(Arguments.createArray().apply { checks.forEach(::pushString) })
         }
-        REQUEST_PHONE_EXTRACTION -> {
-          val result = data
-          val status = result?.getStringExtra(SEARCH_STATUS)
-          if (result == null || status == null) promise.reject("phone_search_result", "自动提取结果缺失。")
-          else promise.resolve(Arguments.createMap().apply {
-            putString(SEARCH_STATUS, status)
-            if (status == "ready") {
-              putString(PAGE_URL, result.getStringExtra(PAGE_URL))
-              putString(ITEMS, result.getStringExtra(ITEMS))
-              putString(DIAGNOSTIC_REPORT, result.getStringExtra(DIAGNOSTIC_REPORT))
-            }
-          })
-        }
       }
     }
   }
@@ -928,14 +925,24 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
   override fun getName() = MODULE_NAME
 
   @ReactMethod
-  fun extract(url: String, requiresYahooLogin: Boolean, promise: Promise) {
-    if (phoneSite(url) == null) {
-      promise.reject("phone_search_url", "搜索链接无效。")
+  fun runBatch(pages: ReadableArray, server: String, token: String, promise: Promise) {
+    val batch = try {
+      require(pages.size() > 0)
+      val tasks = (0 until pages.size()).map { index ->
+        val page = requireNotNull(pages.getMap(index))
+        val url = requireNotNull(page.getString("url"))
+        val id = requireNotNull(page.getString("id"))
+        val site = requireNotNull(page.getString("site"))
+        require(id.length in 1..255)
+        PhoneTask(site, id, url, page.getBoolean(REQUIRE_YAHOO_LOGIN))
+      }
+      PhoneSearchBatch(tasks, server, token)
+    } catch (_: Exception) {
+      promise.reject("phone_search_input", "手机搜索任务或登录信息无效，请刷新后重试。")
       return
     }
-    launch(REQUEST_PHONE_EXTRACTION, promise) { activity ->
-      checkIntent(activity, arrayListOf(url), booleanArrayOf(requiresYahooLogin))
-        .putExtra(AUTOMATIC_EXTRACTION, true)
+    launch(REQUEST_PHONE_BATCH, promise, batch) { activity ->
+      Intent(activity, PhoneSearchCheckActivity::class.java).putExtra(BATCH_ID, batch.id)
     }
   }
 
@@ -978,19 +985,21 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
       .putStringArrayListExtra(SEARCH_URLS, urls)
       .putExtra(REQUIRE_YAHOO_LOGIN, loginRequired)
 
-  private fun launch(requestCode: Int, promise: Promise, target: (Activity) -> Intent) {
+  private fun launch(requestCode: Int, promise: Promise, batch: PhoneSearchBatch? = null, target: (Activity) -> Intent) {
     UiThreadUtil.runOnUiThread {
       val activity = context.currentActivity
-      val operation = Pending(requestCode, promise)
-      if (activity == null || !pending.compareAndSet(null, operation)) {
+      val operation = Pending(requestCode, promise, batch)
+      if (activity == null || PhoneSearchBatch.current != null || !pending.compareAndSet(null, operation)) {
         promise.reject("phone_search_unavailable", "暂时无法打开手机搜索。")
         return@runOnUiThread
       }
+      PhoneSearchBatch.current = batch
       try {
         @Suppress("DEPRECATION")
         activity.startActivityForResult(target(activity), requestCode)
       } catch (error: RuntimeException) {
         pending.compareAndSet(operation, null)
+        PhoneSearchBatch.current = null
         promise.reject("phone_search_start", "无法打开手机搜索页。", error)
       }
     }
@@ -998,7 +1007,13 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
 
   override fun invalidate() {
     context.removeActivityEventListener(listener)
-    pending.set(null)
+    val batch = pending.getAndSet(null)?.batch
+    if (batch != null) UiThreadUtil.runOnUiThread {
+      if (PhoneSearchBatch.current === batch) {
+        batch.stop?.invoke()
+        PhoneSearchBatch.current = null
+      }
+    }
     super.invalidate()
   }
 }
@@ -1323,6 +1338,10 @@ class PhoneSearchActivity : Activity() {
 
       override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
         if (!request.isForMainFrame) return
+        if (isCloudflareChallenge(response.responseHeaders)) {
+          failLoading("请在网页内完成 Cloudflare 人工验证，再点「完成并复检」。")
+          return
+        }
         when (response.statusCode) {
           401, 403 -> failLoading("若网页要求验证或登录，请先完成。通过后若未回到结果页，可点「回到搜索」。")
           else -> failLoading()

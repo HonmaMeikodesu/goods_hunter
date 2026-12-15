@@ -1,20 +1,19 @@
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Action, ThemePressable } from './action';
-import { ExpiredSession, sites } from './api';
+import { sites } from './api';
 import {
   cornflowerColors, cornflowerCorner as corner, cornflowerDisabled, cornflowerSpace as space, cornflowerType as typography,
   type CornflowerColors,
 } from './design/menma/native';
 import { useCornflower } from './design/menma/react-native';
 import {
-  checkSelectedPhoneTasks, type PhoneSearchBrowser, type PhoneSearchCheck, type PhoneSearchChoice, type PhoneSearchGroup,
-  type PhoneSearchSync,
+  batchUpdates, pendingPhoneTasks, recheckSite, type PhoneSearchBrowser, type PhoneSearchChoice, type PhoneSearchGroup,
+  type PhoneSearchSync, type PhoneTaskState,
 } from './phone-search-batch';
 
-type TaskState = { status: PhoneSearchCheck | 'done' | 'paused' | 'failed'; detail?: string };
-const checkLabels: Record<TaskState['status'], string> = {
-  ready: '等待自动提取',
+const checkLabels: Record<PhoneTaskState['status'], string> = {
+  ready: '复检通过，待批量提取',
   login: '需要登录或追加认证',
   'auth-unconfirmed': '无法确认 Yahoo 登录状态',
   verification: '需要人工验证',
@@ -37,31 +36,28 @@ const checkLabels: Record<TaskState['status'], string> = {
   failed: '同步未完成',
 };
 
-function checkLabel(choice: PhoneSearchChoice, result: TaskState) {
+function checkLabel(choice: PhoneSearchChoice, result: PhoneTaskState) {
   if (result.status === 'verification' && choice.site === 'Surugaya') return '需要完成 Cloudflare 人工验证';
   return checkLabels[result.status];
 }
 
-export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose }: {
-  groups: PhoneSearchGroup[]; active: boolean; browser: PhoneSearchBrowser;
-  onExtract: (task: PhoneSearchChoice) => Promise<PhoneSearchSync | null>; onClose: () => void;
+export function PhoneSearchDialog({ groups, browser, onSearch, onClose }: {
+  groups: PhoneSearchGroup[]; browser: PhoneSearchBrowser;
+  onSearch: (tasks: PhoneSearchChoice[]) => Promise<PhoneSearchSync[] | null>; onClose: () => void;
 }) {
   const { colors, mode, reducedMotion } = useCornflower();
   const styles = dialogStyles[mode];
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [results, setResults] = useState<Record<string, TaskState> | null>(null);
+  const [results, setResults] = useState<Record<string, PhoneTaskState> | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const busy = useRef(false);
-  const activeMode = useRef(active);
-  activeMode.current = active;
 
   const allTasks = groups.flatMap(group => group.tasks);
   const selected = allTasks.filter(task => picked.has(task.key));
-  const unfinished = results ? selected.filter(task => results[task.key]?.status !== 'done') : [];
-  const completed = selected.length - unfinished.length;
+  const { unfinished, ready, completed } = pendingPhoneTasks(selected, results);
 
   function toggleTasks(tasks: PhoneSearchChoice[]) {
     if (busy.current) return;
@@ -86,7 +82,7 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
   }
 
   async function run(label: string, work: () => Promise<void>) {
-    if (busy.current || !activeMode.current) return;
+    if (busy.current) return;
     busy.current = true;
     setError('');
     setProgress(label);
@@ -100,41 +96,20 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
     }
   }
 
-  async function inspectAndSearch(tasks: PhoneSearchChoice[]) {
-    const checked = await checkSelectedPhoneTasks(tasks, pages => activeMode.current ? browser.check(pages) : Promise.resolve(null));
-    if (checked === null || !activeMode.current) return;
+  async function prepare(task: PhoneSearchChoice) {
+    const checked = await recheckSite(task, unfinished, browser);
+    if (!checked) return;
     setResults(previous => ({
       ...previous,
       ...Object.fromEntries(Object.entries(checked).map(([key, status]) => [key, { status }])),
     }));
-    await extractReady(tasks.filter(task => checked[task.key] === 'ready'));
   }
 
-  async function prepare(task: PhoneSearchChoice) {
-    if (await browser.prepare(task.url) && activeMode.current) {
-      setProgress('正在重新检查网页…');
-      await inspectAndSearch(unfinished.filter(other => other.site === task.site));
-    }
-  }
-
-  async function extractReady(ready: PhoneSearchChoice[]) {
-    for (const [index, task] of ready.entries()) {
-      if (!activeMode.current) break;
-      setProgress(`正在自动提取 ${index + 1} / ${ready.length} · ${sites[task.site]}`);
-      let result: TaskState;
-      let interrupted = false;
-      try {
-        const sync = await onExtract(task);
-        interrupted = sync === null;
-        result = sync?.status === 'done' ? { status: 'done', detail: `提取 ${sync.receipt.extracted} 件` }
-          : { status: sync?.status ?? 'paused' };
-      } catch (cause) {
-        result = { status: 'failed', detail: (cause as Error).message };
-        interrupted = cause instanceof ExpiredSession;
-      }
-      setResults(previous => ({ ...previous, [task.key]: result }));
-      if (interrupted) break;
-    }
+  async function search(tasks: PhoneSearchChoice[]) {
+    const outcomes = await onSearch(tasks);
+    if (!outcomes) return;
+    const updates = batchUpdates(tasks, outcomes);
+    setResults(previous => ({ ...previous, ...updates }));
   }
 
   function dismiss() {
@@ -166,7 +141,7 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
               {result.detail ? <Text selectable style={styles.subtitle}>{result.detail}</Text> : null}
             </View>
             {repairable ? <Action label="打开网页" accessibilityLabel={`打开${sites[site]}网页处理 ${task.keyword}`}
-              disabled={!!progress || !active} onPress={() => void run('等待网页处理…', () => prepare(task))} /> : null}
+              disabled={!!progress} onPress={() => void run('等待网页处理…', () => prepare(task))} /> : null}
           </View>;
         })}
       </View>;
@@ -178,7 +153,7 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
       <View style={styles.dialog} accessibilityViewIsModal>
         <Text accessibilityRole="header" style={styles.title}>用手机搜索</Text>
         {results ? <Text style={styles.subtitle} accessibilityLiveRegion="polite">
-          已同步 {completed} 项 · 待处理 {unfinished.length} 项
+          已同步 {completed} 项 · 待提取 {ready.length} 项 · 待处理 {unfinished.length - ready.length} 项
         </Text> : <View style={styles.toolbar}>
           <Text style={styles.subtitle} accessibilityLiveRegion="polite">已选 {selected.length} / {allTasks.length} 项</Text>
           <Action label={selected.length === allTasks.length ? '取消全选' : '全选'} disabled={!!progress}
@@ -214,17 +189,17 @@ export function PhoneSearchDialog({ groups, active, browser, onExtract, onClose 
         {progress ? <View style={styles.progress} accessibilityLiveRegion="polite">
           <ActivityIndicator color={colors.primary} /><Text style={styles.subtitle}>{progress}</Text>
         </View> : null}
-        {error || !active ? <Text accessibilityRole="alert" style={styles.error}>
-          {error || '切回主动模式后可以继续使用手机搜索。'}
-        </Text> : null}
+        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         <View style={styles.footer}>
           <Action label="关闭" onPress={dismiss} disabled={!!progress} />
           {results ? <>
             <Action label="返回选择" disabled={!!progress} onPress={returnToSelection} />
-            {unfinished.length ? <Action label="重试未完成" disabled={!!progress || !active}
-              onPress={() => void run('正在重新检查网页…', () => inspectAndSearch(unfinished))} /> : null}
-          </> : <Action primary label="开始搜索" disabled={!selected.length || !!progress || !active}
-            onPress={() => void run('正在检查网页…', () => inspectAndSearch(selected))} />}
+            {ready.length ? <Action primary label="批量提取" disabled={!!progress}
+              onPress={() => void run('正在提取并同步…', () => search(ready))} /> :
+              unfinished.length ? <Action label="重试未完成" disabled={!!progress}
+                onPress={() => void run('正在重新检查网页…', () => search(unfinished))} /> : null}
+          </> : <Action primary label="开始搜索" disabled={!selected.length || !!progress}
+            onPress={() => void run('正在检查网页…', () => search(selected))} />}
         </View>
       </View>
     </View>

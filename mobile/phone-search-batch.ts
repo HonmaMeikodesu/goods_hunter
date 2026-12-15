@@ -6,15 +6,20 @@ export type PhoneSearchCheck = 'ready' | 'login' | 'verification' | 'access-deni
   'invalid-cards' | 'invalid-prices' | 'too-many-cards' | 'too-large' | 'script-error' | 'unreadable-results';
 
 type BlockedPhoneSearch = { status: Exclude<PhoneSearchCheck, 'ready'> };
-type PhoneSearchCapture = { status: 'ready'; pageUrl: string; items: string; diagnosticReport?: string } | BlockedPhoneSearch;
-export type PhoneSearchSync = { status: 'done'; receipt: PhoneSearchReceipt } | BlockedPhoneSearch;
+export type PhoneSearchSync = { status: 'done'; receipt: PhoneSearchReceipt } | BlockedPhoneSearch |
+  { status: 'failed'; detail?: string };
+
+export type PhoneSearchOutcome = (BlockedPhoneSearch | { status: 'expired' | 'failed'; detail?: string } |
+  { status: 'done'; extracted: number; found: number | null; receivedAt: number; requestId?: string }) &
+  { diagnosticReport?: string };
 
 type PhoneSearchPage = { url: string; requiresYahooLogin: boolean };
 
 export type PhoneSearchBrowser = {
   check(pages: PhoneSearchPage[]): Promise<PhoneSearchCheck[] | null>;
   prepare(url: string): Promise<true | null>;
-  extract(url: string, requiresYahooLogin: boolean): Promise<PhoneSearchCapture | null>;
+  runBatch(pages: (PhoneSearchPage & { site: Site; id: string })[], server: string, token: string):
+    Promise<PhoneSearchOutcome[] | null>;
 };
 
 export type PhoneSearchChoice = PhoneSearchPage & {
@@ -26,6 +31,26 @@ export type PhoneSearchChoice = PhoneSearchPage & {
 };
 
 export type PhoneSearchGroup = { site: Site; tasks: PhoneSearchChoice[] };
+export type PhoneTaskState = { status: PhoneSearchCheck | 'done' | 'paused' | 'failed'; detail?: string };
+
+// A stopped native batch returns just the completed prefix, in selection order.
+export function batchUpdates(tasks: PhoneSearchChoice[], outcomes: PhoneSearchSync[]) {
+  const updates: Record<string, PhoneTaskState> = {};
+  tasks.forEach((task, index) => {
+    const result = outcomes[index];
+    if (!result) updates[task.key] = { status: 'paused' };
+    else if (result.status === 'done') {
+      updates[task.key] = { status: 'done', detail: `提取 ${result.receipt.extracted} 件` };
+    } else updates[task.key] = result;
+  });
+  return updates;
+}
+
+export function pendingPhoneTasks(selected: PhoneSearchChoice[], results: Record<string, PhoneTaskState> | null) {
+  const unfinished = results ? selected.filter(task => results[task.key]?.status !== 'done') : [];
+  const ready = unfinished.filter(task => results?.[task.key]?.status === 'ready');
+  return { unfinished, ready, completed: results ? selected.length - unfinished.length : 0 };
+}
 
 export function taskAdultLabel(task: SearchTask) {
   if (task.adultMode) return task.adultOnly ? '仅成人' : '成人模式';
@@ -42,6 +67,11 @@ export function phoneSearchGroups(groups: SiteTasks[]): PhoneSearchGroup[] {
       }] : []);
     return supported.length ? [{ site, tasks: supported }] : [];
   });
+}
+
+export async function recheckSite(task: PhoneSearchChoice, unfinished: PhoneSearchChoice[], browser: PhoneSearchBrowser) {
+  if (!await browser.prepare(task.url)) return null;
+  return checkSelectedPhoneTasks(unfinished.filter(other => other.site === task.site), pages => browser.check(pages));
 }
 
 export async function checkSelectedPhoneTasks(tasks: PhoneSearchChoice[], check: PhoneSearchBrowser['check']) {

@@ -118,12 +118,12 @@ func (s *server) withMobileLogin(handler authedHandler) http.HandlerFunc {
 
 type mobileState struct {
 	hunter.ActiveState
+	Active        bool `json:"active"` // Older clients use this flag to enable manual searches.
 	RemoteBrowser bool `json:"remoteBrowser,omitempty"`
 }
 
 func (s *server) mobileState(r *http.Request, owner string) (any, error) {
-	state, err := s.hunters.ActiveState(r.Context(), owner)
-	return mobileState{state, s.browsers.has(owner)}, err
+	return s.scanResponse(owner, s.hunters.ActiveState(owner)), nil
 }
 
 func (s *server) mobileDiscoveries(r *http.Request, owner string) (any, error) {
@@ -221,9 +221,7 @@ func (s *server) mobileMode(r *http.Request, owner string) (any, error) {
 	if err := decodeJSON(r, &input); err != nil || input.Active == nil {
 		return nil, problem.InvalidRequest
 	}
-	if err := s.hunters.SetActiveMode(r.Context(), owner, *input.Active); err != nil {
-		return nil, err
-	}
+	// Accept legacy requests without persisting a notification preference.
 	return s.mobileState(r, owner)
 }
 
@@ -233,7 +231,11 @@ func (s *server) mobileScan(r *http.Request, owner string) (any, error) {
 		return nil, err
 	}
 	state, err := s.hunters.StartScan(r.Context(), owner, input.Site)
-	return mobileState{state, s.browsers.has(owner)}, err
+	return s.scanResponse(owner, state), err
+}
+
+func (s *server) scanResponse(owner string, state hunter.ActiveState) mobileState {
+	return mobileState{ActiveState: state, Active: true, RemoteBrowser: s.browsers.has(owner)}
 }
 
 func (s *server) mobilePhoneSearch(r *http.Request, owner string) (any, error) {

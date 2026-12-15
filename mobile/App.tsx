@@ -13,7 +13,7 @@ import {
 import { CornflowerProvider, useCornflower } from './design/menma/react-native';
 import { Action, ThemePressable } from './action';
 import {
-  ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, submitPhoneSearch, waitForDiscoveries,
+  ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, waitForDiscoveries,
   type ActiveState, type PriceTrack, type Product, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
 import { DashboardTabs, PanelLink, SearchButton, SettingsToggle, type DashboardTab } from './dashboard-ui';
@@ -21,7 +21,7 @@ import {
   phoneSearchGroups, taskAdultLabel, type PhoneSearchBrowser, type PhoneSearchChoice, type PhoneSearchGroup, type PhoneSearchSync,
 } from './phone-search-batch';
 import { PhoneSearchDialog } from './phone-search-dialog';
-import type { PhoneSearchReceipt } from './phone-search-receipt';
+import { phoneSearchReceipt, type PhoneSearchReceipt } from './phone-search-receipt';
 import { RemoteBrowser } from './remote-browser';
 import { createSessionUpdater } from './software-update';
 import { SwipeDelete } from './swipe-delete';
@@ -32,7 +32,7 @@ const waiting = require('./assets/menma/waiting.png');
 const nativePhoneSearch = Platform.OS === 'android' ? NativeModules.GoodsHunterPhoneSearch : undefined;
 const phoneSearch: PhoneSearchBrowser | undefined =
   typeof nativePhoneSearch?.check === 'function' && typeof nativePhoneSearch.prepare === 'function' &&
-  typeof nativePhoneSearch.extract === 'function' ? nativePhoneSearch : undefined;
+  typeof nativePhoneSearch.runBatch === 'function' ? nativePhoneSearch : undefined;
 const androidNotifications: {
   start(server: string, token: string): Promise<void>;
   resume(server: string, token: string): Promise<boolean>;
@@ -165,8 +165,6 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const refreshID = useRef(0);
   const tasksRequestID = useRef(0);
   const busy = useRef(false);
-  const activeMode = useRef(false);
-  activeMode.current = state?.active === true;
   const exit = useRef(onExit);
   exit.current = onExit;
   const running = state?.sites.some(site => site.running) ?? false;
@@ -328,7 +326,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     return () => { finished = true; clearTimeout(timer); };
   }, [refresh, running]);
 
-  async function act(...[route, body]: ['viewed', { ids: string[] }] | ['mode', { active: boolean }] | ['scan', { site?: Site }]) {
+  async function act(...[route, body]: ['viewed', { ids: string[] }] | ['scan', { site?: Site }]) {
     if (busy.current) return;
     busy.current = true;
     setWorking(true);
@@ -357,7 +355,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   }
 
   function openPhoneSearch() {
-    if (busy.current || !activeMode.current || !phoneSearch || !phoneGroups.length) return;
+    if (busy.current || !phoneSearch || !phoneGroups.length) return;
     busy.current = true;
     setWorking(true);
     setNotice('');
@@ -397,37 +395,47 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     setRemoteBrowserTicket(null);
   }
 
-  async function searchOnPhone(task: PhoneSearchChoice): Promise<PhoneSearchSync | null> {
-    if (!phoneSearch || !activeMode.current) throw new Error('请切回主动模式后重试。');
-    let diagnosticReport: string | undefined;
-    let uploadStarted = false;
-    const recordDiagnostic = (text: string) => setSearchDiagnostic({ site: task.site, keyword: task.keyword, text });
-    try {
-      const result = await phoneSearch.extract(task.url, task.requiresYahooLogin);
-      if (!result || !activeMode.current) return null;
-      if (result.status !== 'ready') return result;
-      diagnosticReport = result.diagnosticReport;
-      const items: unknown = JSON.parse(result.items);
-      if (!Array.isArray(items)) throw new Error('手机搜索返回的商品列表无法读取。');
-      uploadStarted = true;
-      if (diagnosticReport) recordDiagnostic(`${diagnosticReport}\n上传　已发起，等待服务端确认`);
-      const nextReceipt = await submitPhoneSearch(session, task.site, { taskId: task.id, pageUrl: result.pageUrl, items });
-      if (diagnosticReport) recordDiagnostic(`${diagnosticReport}\n上传　服务端已确认`);
-      setReceipt(nextReceipt);
+  async function searchOnPhone(tasks: PhoneSearchChoice[]): Promise<PhoneSearchSync[] | null> {
+    if (!phoneSearch) return null;
+    const pages = tasks.map(({ id, site, url, requiresYahooLogin }) => ({ id, site, url, requiresYahooLogin }));
+    const outcomes = await phoneSearch.runBatch(pages, session.server, session.token);
+    if (!outcomes) return null;
+    if (outcomes.length > tasks.length) throw new Error('手机搜索返回的任务数异常。');
+    const synced: PhoneSearchSync[] = [];
+    let latest: PhoneSearchReceipt | undefined;
+    let diagnostic: SearchDiagnostic | undefined;
+    for (const [index, result] of outcomes.entries()) {
+      const { site, keyword } = tasks[index];
+      if (result.diagnosticReport) {
+        const upload = result.status === 'done' ? '服务端已确认' : '未取得成功回执';
+        diagnostic = { site, keyword, text: `${result.diagnosticReport}\n上传　${upload}` };
+      }
+      if (result.status === 'expired') {
+        showError(new ExpiredSession('登录已过期，请重新登录。'));
+        return null;
+      }
+      if (result.status === 'done') {
+        latest = phoneSearchReceipt(site, result.extracted, { data: result }, undefined, new Date(result.receivedAt));
+        synced.push({ status: 'done', receipt: latest });
+      } else if (result.status === 'failed') {
+        synced.push({ status: 'failed', detail: result.detail });
+      } else {
+        synced.push({ status: result.status });
+      }
+    }
+    if (diagnostic) setSearchDiagnostic(diagnostic);
+    if (latest) {
+      setReceipt(latest);
       setReceiptSaveFailed(false);
       try {
-        await savePhoneSearchReceipt(session, nextReceipt);
+        await savePhoneSearchReceipt(session, latest);
       } catch {
         setReceiptSaveFailed(true);
       }
-      await Promise.all([refresh(), refreshTasks()]);
-      return { status: 'done', receipt: nextReceipt };
-    } catch (cause) {
-      const report = diagnosticReport && `${diagnosticReport}\n上传　${uploadStarted ? '已发起，未取得成功回执' : '未发起'}`;
-      if (report) recordDiagnostic(report);
-      if (cause instanceof ExpiredSession) showError(cause);
-      throw cause;
+      void refresh();
+      void refreshTasks();
     }
+    return synced;
   }
 
   const siteRows = (Object.keys(sites) as Site[]).flatMap(site => {
@@ -454,14 +462,12 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   if (tab === 'search') {
     secondaryPage = detail?.page === 'receipt' ?
       <SyncReceipt receipt={receipt} saveFailed={receiptSaveFailed} diagnostic={searchDiagnostic} /> : <>
-        {state?.active ? <View style={styles.searchActions}>
+        <View style={styles.searchActions}>
           <SearchButton device="search" label={running ? '正在搜索…' : '搜索最新商品'} disabled={working || running}
             onPress={() => void act('scan', {})} />
           {phoneSearch ? <SearchButton device="phone" label="用手机搜索" disabled={working || phoneGroups.length === 0}
             onPress={openPhoneSearch} /> : null}
-        </View> : state ? <View style={styles.panel}>
-          <PanelLink label="当前为被动模式" summary="在设置中开启主动模式，即可手动搜索" onPress={() => selectTab('settings')} />
-        </View> : null}
+        </View>
         {notice ? <Text accessibilityLiveRegion="polite" style={styles.subtle}>{notice}</Text> : null}
         {receipt || searchDiagnostic ? <View style={styles.panel}>
           <PanelLink label="同步回执" summary={receipt ? `${sites[receipt.site]} · ${formatDate(receipt.receivedAt)}` : '查看最近一次运行详情'}
@@ -471,7 +477,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
           <Text accessibilityRole="header" style={styles.heading}>搜索任务</Text>
           {siteRows.length ? <View style={styles.sectionStack}>
             {siteRows.map(row => <SiteRow key={row.site} {...row} tasksLoading={!taskGroups && !tasksError}
-              canRetry={state?.active === true && !working} onRetry={site => void act('scan', { site })} onError={showError} />)}
+              canRetry={!working} onRetry={site => void act('scan', { site })} onError={showError} />)}
           </View> : taskGroups ? <Text style={styles.subtle}>暂无搜索任务。</Text> : null}
           {tasksError ? <Text accessibilityRole="alert" style={styles.error}>{tasksError}</Text> :
             !taskGroups ? <ActivityIndicator color={colors.primary} /> : null}
@@ -488,28 +494,19 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       <View style={styles.inlineActions}><Action label="退出登录" onPress={() => onExit()} /></View>
     </View>;
     else secondaryPage = <>
-      <View style={styles.sectionStack}>
-        <Text accessibilityRole="header" style={styles.heading}>运行与通知</Text>
+      {androidNotifications ? <View style={styles.sectionStack}>
+        <Text accessibilityRole="header" style={styles.heading}>通知</Text>
         <View style={styles.panel}>
           <View style={styles.settingRow}>
-            <View style={styles.grow}>
-              <Text style={styles.siteName}>主动模式</Text>
-              <Text style={styles.subtle}>{state?.active ? '可以手动搜索，定时采集照常运行。' :
-                state ? '当前为被动模式，发现会自动更新。' : '正在读取运行模式…'}</Text>
-            </View>
-            <SettingsToggle label="主动模式" value={state?.active === true}
-              onValueChange={active => void act('mode', { active })} disabled={working || !state} />
-          </View>
-          {androidNotifications ? <View style={[styles.settingRow, styles.divider]}>
             <View style={styles.grow}>
               <Text style={styles.siteName}>系统通知</Text>
               <Text style={styles.subtle}>接收新商品和追踪变动提醒。</Text>
             </View>
             <SettingsToggle label="系统通知" value={notificationsEnabled}
               onValueChange={() => void toggleNotifications()} disabled={notificationBusy} />
-          </View> : null}
+          </View>
         </View>
-      </View>
+      </View> : null}
       <View style={styles.sectionStack}>
         <Text accessibilityRole="header" style={styles.heading}>应用与连接</Text>
         <View style={styles.panel}>
@@ -572,8 +569,8 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       {secondaryPage}
     </ScrollView>}
     {!detail ? <DashboardTabs current={tab} onChange={selectTab} /> : null}
-    {phoneSearch && phoneSelection ? <PhoneSearchDialog groups={phoneSelection} active={state?.active === true}
-      browser={phoneSearch} onExtract={searchOnPhone} onClose={closePhoneSearch} /> : null}
+    {phoneSearch && phoneSelection ? <PhoneSearchDialog groups={phoneSelection}
+      browser={phoneSearch} onSearch={searchOnPhone} onClose={closePhoneSearch} /> : null}
     {remoteBrowserTicket ? <RemoteBrowser key={remoteBrowserTicket} server={session.server} ticket={remoteBrowserTicket}
       onClose={closeRemoteBrowser} /> : null}
   </>;

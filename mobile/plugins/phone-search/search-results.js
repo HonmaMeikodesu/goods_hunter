@@ -17,6 +17,8 @@
     !node.closest('[hidden], [aria-hidden="true"], script, style, template, noscript') &&
     getComputedStyle(node).visibility === 'visible';
   const normalize = value => value.normalize('NFKC').replace(/[\s\uFEFF]+/g, '').replace(/[。.]+$/, '');
+  const cloudflareMarkers = '#challenge-form, #cf-challenge-running, #cf-please-wait, #challenge-stage, ' +
+    'script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/chl_page/"]';
   const emptyTexts = ['該当件数:0件', '該当件数:0件中', '該当する商品がありません', '該当する商品はありません', '該当する商品が見つかりませんでした'];
   const legacyCardSelector = '#search_result .item_box .item';
   const yahooLegacyCards = '.Result__body .Products__items .Product';
@@ -1129,7 +1131,7 @@
   try {
     if (sample && location.href !== sample.url) return reply('sample-page-changed');
     report.verificationTitle = /^(just a moment|attention required)\b/i.test(document.title.trim());
-    const markers = [...document.querySelectorAll('#challenge-form, #cf-challenge-running, #cf-please-wait')];
+    const markers = [...document.querySelectorAll(cloudflareMarkers)];
     report.verificationMarkers = markers.length;
     report.visibleVerificationMarkers = markers.filter(visible).length;
     if (report.verificationTitle || markers.length) return reply('verification');

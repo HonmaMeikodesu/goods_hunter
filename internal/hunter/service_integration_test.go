@@ -298,9 +298,6 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 func checkPriceTracking(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, owner string) {
 	t.Helper()
 	ctx := t.Context()
-	if err := s.SetActiveMode(ctx, owner, true); err != nil {
-		t.Fatal(err)
-	}
 	start, end := "00:30", "08:00"
 	legacy := model.Watcher{Site: model.Surveillance, Owner: owner, Schedule: "0 * * * *",
 		Condition: `{"type":"yahoo","goodId":"a987654321"}`, FreezeStart: &start, FreezeEnd: &end}
@@ -413,10 +410,7 @@ func checkPriceTracking(t *testing.T, s *Service, collector *fixtureCollector, s
 	update, err := s.db.DiscoveryUpdate(ctx, owner, &cursor)
 	if err != nil || update.Alerts != 1 || update.TrackingChange == nil || update.TrackingChange.Site != model.Yahoo ||
 		update.TrackingChange.Name != "Auction fixture" || update.TrackingChange.Price != "¥1000 → ¥1200" {
-		t.Fatalf("active mode auction update = %+v (%v)", update, err)
-	}
-	if err := s.SetActiveMode(ctx, owner, false); err != nil {
-		t.Fatal(err)
+		t.Fatalf("auction update = %+v (%v)", update, err)
 	}
 	quotes <- quote{price: "¥800"}
 	s.run(ctx, j, j.generation)
@@ -534,12 +528,6 @@ func expectAlerts(t *testing.T, db *store.Store, owner string, after uint64, wan
 func checkActiveSearch(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, owner, mercariID string, cursor uint64) {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := s.StartScan(ctx, owner, ""); err != problem.ActiveModeOff {
-		t.Fatalf("passive mode start = %v", err)
-	}
-	if err := s.SetActiveMode(ctx, owner, true); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.Register(ctx, model.Watcher{Site: model.Mercari, Owner: owner, Schedule: "* * * * *",
 		Condition: `{"keyword":"overlapping query"}`}); err != nil {
 		t.Fatal(err)
@@ -602,19 +590,16 @@ func checkActiveSearch(t *testing.T, s *Service, collector *fixtureCollector, se
 	}
 	s.run(ctx, job, job.generation)
 	if products, err = s.ActiveProducts(ctx, owner); err != nil || len(products) != 2 || len(sender.outbox) != outbox {
-		t.Fatalf("active cron did not silently accumulate: %v, %v", products, err)
+		t.Fatalf("scheduled scan did not deliver to the app: %v, %v", products, err)
 	}
-	cursor = expectAlerts(t, s.db, owner, cursor, 0)
-	if err := s.SetActiveMode(ctx, owner, false); err != nil {
-		t.Fatal(err)
-	}
+	cursor = expectAlerts(t, s.db, owner, cursor, 1)
 	collector.search = func(model.Site, model.Condition) ([]model.Item, error) {
 		return []model.Item{{ID: "m-scheduled-app", Name: "Previously discovered"}, {ID: "m-passive", Name: "Passive discovery"}}, nil
 	}
 	s.run(ctx, job, job.generation)
 	expectAlerts(t, s.db, owner, cursor, 1)
 	if len(sender.outbox) != outbox {
-		t.Fatal("switching to passive mode sent email")
+		t.Fatal("scheduled scan sent email")
 	}
 }
 
@@ -622,10 +607,7 @@ func waitForScans(t *testing.T, s *Service, owner string) ActiveState {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		state, err := s.ActiveState(t.Context(), owner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		state := s.ActiveState(owner)
 		running := false
 		for _, status := range state.Sites {
 			running = running || status.Running

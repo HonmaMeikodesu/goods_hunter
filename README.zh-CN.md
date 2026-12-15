@@ -2,7 +2,7 @@
 
 谷子猎手订阅 Mercari、Yahoo!オークション、骏河屋、Mandarake、Yahoo!フリマ和闲鱼的商品搜索，定时采集并去重。Mercari、Yahoo!オークション、骏河屋和 Mandarake 还支持单品监控。
 
-[Android App](mobile/README.md) 在被动模式下实时显示定时发现的新品和单品监控变化，可开启由 App 发出的系统通知。主动模式把定时发现的新品汇总到 App，并支持手动搜索和按站点重试。
+[Android App](mobile/README.md) 实时显示服务端定时发现的新品和单品监控变化，可开启系统通知。随时可以手动触发服务端搜索、按站点重试，或用手机搜索补充结果。
 
 ## 构建与运行
 
@@ -35,7 +35,7 @@ Go 版默认从 `src/private/` 读取既有配置，可用 `GOODS_HUNTER_CONFIG_
 
 `GOODS_HUNTER_ADDR` 可覆盖监听地址。HTTPS 部署请将公开地址设为 HTTPS，以便登录 Cookie 带上 `Secure`。需要兼容 Egg 签发和校验的 `loginState.sig` 时，设置 `GOODS_HUNTER_COOKIE_KEY` 为原应用的 Cookie 签名密钥。
 
-被动模式使用 App 登录时配置的 HTTPS 地址获取更新。「开启系统通知」的用法见 [实时推送](mobile/README.md#实时推送)。
+App 使用登录时配置的 HTTPS 地址获取更新。「开启系统通知」的用法见 [实时推送](mobile/README.md#实时推送)。
 
 ## 从 Midway 切换
 

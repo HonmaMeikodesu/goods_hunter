@@ -37,15 +37,28 @@ class PhoneSearchCheckActivity : Activity() {
   private lateinit var progress: TextView
   private lateinit var script: String
   private lateinit var urls: List<String>
-  private val extracting get() = intent.getBooleanExtra(AUTOMATIC_EXTRACTION, false)
+  private var batch: PhoneSearchBatch? = null
+  private var started = false
   private val checks = ArrayList<String>()
   private var current: PageCheck? = null
   private var yahooAccountStatus: String? = null
 
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
-    urls = intent.getStringArrayListExtra(SEARCH_URLS).orEmpty().take(MAX_PHONE_CHECK_PAGES)
-    checks.addAll(state?.getStringArrayList(SEARCH_CHECKS).orEmpty())
+    val id = intent.getStringExtra(BATCH_ID)
+    if (id != null) {
+      val run = PhoneSearchBatch.current
+      if (run == null || run.id != id) {
+        finish()
+        return
+      }
+      batch = run
+      run.stop = { finish() }
+      urls = run.tasks.map { it.url }
+    } else {
+      urls = intent.getStringArrayListExtra(SEARCH_URLS).orEmpty().take(MAX_PHONE_CHECK_PAGES)
+      checks.addAll(state?.getStringArrayList(SEARCH_CHECKS).orEmpty())
+    }
     script = assets.open("search-results.js").bufferedReader().use { it.readText().trim() }
     container = FrameLayout(this)
     val panel = LinearLayout(this).apply {
@@ -74,6 +87,19 @@ class PhoneSearchCheckActivity : Activity() {
     })
     container.addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     setContentView(container)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (started || isFinishing) return
+    started = true
+    batch?.let { run ->
+      val service = Intent(this, PhoneSearchService::class.java).putExtra(BATCH_ID, run.id)
+      // A visible activity starts the service. No further activity launches are needed between tasks.
+      runCatching { startService(service) }.onFailure {
+        android.widget.Toast.makeText(this, "系统限制后台运行，请保持搜索页打开。", android.widget.Toast.LENGTH_LONG).show()
+      }
+    }
     nextPage()
   }
 
@@ -84,22 +110,28 @@ class PhoneSearchCheckActivity : Activity() {
 
   private fun nextPage() {
     if (isFinishing || isDestroyed) return
-    val url = urls.getOrNull(checks.size)
+    val run = batch
+    val index = run?.results?.size ?: checks.size
+    val url = urls.getOrNull(index)
     if (url == null) {
-      setResult(RESULT_OK, Intent().putStringArrayListExtra(SEARCH_CHECKS, checks))
+      if (run == null) setResult(RESULT_OK, Intent().putStringArrayListExtra(SEARCH_CHECKS, checks))
+      else setResult(RESULT_OK)
       finish()
       return
     }
-    val site = phoneSite(url)
-    val requiresYahooLogin = intent.getBooleanArrayExtra(REQUIRE_YAHOO_LOGIN)?.getOrNull(checks.size) ?: false
+    val task = run?.tasks?.get(index)
+    val site = phoneSite(url)?.takeIf { task == null || it.name.replace("_", "").equals(task.site, ignoreCase = true) }
+    val requiresYahooLogin = task?.requiresYahooLogin
+      ?: intent.getBooleanArrayExtra(REQUIRE_YAHOO_LOGIN)?.getOrNull(index) ?: false
     val accountBlocker = yahooAccountStatus?.takeIf { site == PhoneSite.YAHOO && requiresYahooLogin && it != "ready" }
     if (site == null || accountBlocker != null) {
-      checks.add(accountBlocker ?: "invalid-url")
+      val status = accountBlocker ?: "invalid-url"
+      if (run != null) run.results.add(PhoneSearchBatch.outcome(status)) else checks.add(status)
       handler.post(::nextPage)
       return
     }
-    progress.text = if (extracting) "正在自动提取 ${site.displayName}"
-      else "正在检查 ${site.displayName}\n${checks.size + 1} / ${urls.size}"
+    val action = if (run == null) "正在复检" else "正在检查并提取"
+    progress.text = "$action ${site.displayName}\n${index + 1} / ${urls.size}"
     val check = PageCheck(site, url, requiresYahooLogin)
     current = check
     check.start()
@@ -158,7 +190,9 @@ class PhoneSearchCheckActivity : Activity() {
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-          if (request.isForMainFrame) httpStatus = response.statusCode
+          if (!request.isForMainFrame) return
+          if (isCloudflareChallenge(response.responseHeaders)) finishPage("verification")
+          else httpStatus = response.statusCode
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -168,6 +202,12 @@ class PhoneSearchCheckActivity : Activity() {
       }
       // The WebView stays laid out for the site's normal loading and visibility checks.
       container.addView(browser, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+      // A stopped activity may not get another layout traversal before the next page loads.
+      if (container.width > 0 && container.height > 0) {
+        browser.measure(View.MeasureSpec.makeMeasureSpec(container.width, View.MeasureSpec.EXACTLY),
+          View.MeasureSpec.makeMeasureSpec(container.height, View.MeasureSpec.EXACTLY))
+        browser.layout(0, 0, container.width, container.height)
+      }
       load(if (checkingYahooAccount) YAHOO_ACCOUNT_URL else phoneTaskPage(site, url))
     }
 
@@ -199,7 +239,7 @@ class PhoneSearchCheckActivity : Activity() {
       if (completed || !loaded || isFinishing || isDestroyed) return
       val address = browser.url ?: return
       val pageGeneration = generation
-      val includeResults = extracting && !checkingYahooAccount && readyAddress == address
+      val includeResults = batch != null && !checkingYahooAccount && readyAddress == address
       val sample = JSONObject().put("url", address)
       if (checkingYahooAccount) {
         sample.put("kind", "yahoo-account-readiness")
@@ -219,13 +259,16 @@ class PhoneSearchCheckActivity : Activity() {
               "verification" -> return@evaluateJavascript finishPage("verification")
               "login" -> return@evaluateJavascript finishPage("login")
               "ready" -> {
-                httpFailure()?.let { return@evaluateJavascript finishPage(it) }
-                // Only return a capture from the second valid read of this document.
-                if (readyAddress == address) {
-                  if (includeResults) finishCapture(reply, address) else readinessConfirmed()
-                  return@evaluateJavascript
+                // Surugaya and ordinary Yahoo listings can be verified while other resources are still loading.
+                val canCheckRenderedCards = site == PhoneSite.SURUGAYA || (site == PhoneSite.YAHOO && !requiresYahooLogin)
+                if (pageFinished || canCheckRenderedCards) {
+                  httpFailure()?.let { return@evaluateJavascript finishPage(it) }
+                  if (readyAddress == address) {
+                    if (includeResults) finishCapture(reply, address) else readinessConfirmed()
+                    return@evaluateJavascript
+                  }
+                  readyAddress = address
                 }
-                readyAddress = address
               }
               else -> readyAddress = null
             }
@@ -252,10 +295,8 @@ class PhoneSearchCheckActivity : Activity() {
         finishPage("wrong-page")
         return
       }
-      finishPage("ready", Intent()
-        .putExtra(PAGE_URL, if (site == PhoneSite.SURUGAYA) url else documentURL)
-        .putExtra(ITEMS, items.toString())
-        .putExtra(DIAGNOSTIC_REPORT, extractionSummary("读取通过 · ${items.length()} 件", report)))
+      val pageUrl = if (site == PhoneSite.SURUGAYA) url else documentURL
+      finishPage("ready", PhoneCapture(pageUrl, items, extractionSummary("读取通过 · ${items.length()} 件", report)))
     }
 
     private fun readinessConfirmed() {
@@ -277,7 +318,7 @@ class PhoneSearchCheckActivity : Activity() {
       else -> null
     }
 
-    private fun finishPage(status: String, capture: Intent? = null) {
+    private fun finishPage(status: String, capture: PhoneCapture? = null) {
       if (completed || isFinishing || isDestroyed) return
       completed = true
       if (checkingYahooAccount) yahooAccountStatus = status
@@ -285,12 +326,21 @@ class PhoneSearchCheckActivity : Activity() {
         if (isFinishing || isDestroyed) return@post
         dispose()
         current = null
-        if (extracting) {
-          setResult(RESULT_OK, (capture ?: Intent()).putExtra(SEARCH_STATUS, status))
-          finish()
+        val run = batch
+        if (run == null) {
+          checks.add(status)
+        } else if (capture == null) {
+          run.results.add(PhoneSearchBatch.outcome(status))
+        } else {
+          progress.text = "正在同步 ${site.displayName}\n${run.results.size + 1} / ${urls.size}"
+          run.submit(capture) { result ->
+            if (!isFinishing && !isDestroyed) {
+              run.results.add(result)
+              if (result.getString(SEARCH_STATUS) == "expired") finish() else nextPage()
+            }
+          }
           return@post
         }
-        checks.add(status)
         nextPage()
       }
     }
@@ -304,9 +354,22 @@ class PhoneSearchCheckActivity : Activity() {
     }
   }
 
+  override fun finish() {
+    if (batch != null && !isFinishing) {
+      batch?.cancelUpload()
+      stopService(Intent(this, PhoneSearchService::class.java))
+    }
+    super.finish()
+  }
+
   override fun onDestroy() {
     handler.removeCallbacksAndMessages(null)
     current?.dispose()
+    batch?.let { run ->
+      run.stop = null
+      run.cancelUpload()
+      if (!isFinishing && !isChangingConfigurations) stopService(Intent(this, PhoneSearchService::class.java))
+    }
     super.onDestroy()
   }
 }

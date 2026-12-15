@@ -19,27 +19,6 @@ type ActiveProduct struct {
 	FoundAt time.Time
 }
 
-func (s *Store) ActiveMode(ctx context.Context, owner string) (bool, error) {
-	return activeMode(ctx, s.db, owner)
-}
-
-func activeMode(ctx context.Context, db interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, owner string) (bool, error) {
-	var active bool
-	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM active_search_mode WHERE userEmail=?)", owner).Scan(&active)
-	return active, err
-}
-
-func (s *Store) SetActiveMode(ctx context.Context, owner string, active bool) error {
-	query := "DELETE FROM active_search_mode WHERE userEmail=?"
-	if active {
-		query = "INSERT INTO active_search_mode (userEmail) VALUES (?) ON DUPLICATE KEY UPDATE userEmail=userEmail"
-	}
-	_, err := s.db.ExecContext(ctx, query, owner)
-	return err
-}
-
 func saveActiveProducts(ctx context.Context, tx *sql.Tx, owner string, site model.Site, items []model.Item, notify bool) (int, error) {
 	// An account's discovery IDs must be visible in order of commit for reconnecting clients.
 	var account string
