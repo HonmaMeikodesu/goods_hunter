@@ -29,7 +29,9 @@ func searchCards(response htmlResponse, target string, rules pageRules) (*goquer
 	if err != nil {
 		return nil, err
 	}
-	if !sameSearch(target, response.URL, rules) {
+	// Yahoo may move the keyword and category into the path. Reuse the
+	// strict first-page equivalence check used for the phone browser.
+	if !sameSearch(target, response.URL, rules) && !sameYahooPhoneSearch(target, response.URL) {
 		return nil, TargetMismatch
 	}
 	notices := make([]string, 0, len(rules.EmptyTexts))

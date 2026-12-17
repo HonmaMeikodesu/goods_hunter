@@ -38,8 +38,9 @@ async function flea(page, input) {
 }
 
 async function read(page, route, input, url) {
-  const response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  const end = Date.now() + 30000;
+  // Leave time for serialization and the tunnel within the Go client's 120s deadline.
+  const end = Date.now() + 105000;
+  const response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 85000 });
   do {
     const current = new URL(page.url());
     if (current.hostname === 'login.yahoo.co.jp' || current.hostname.endsWith('.login.yahoo.co.jp') ||
@@ -57,10 +58,16 @@ async function read(page, route, input, url) {
       const result = await flea(page, input);
       if (result) return result;
     } else {
-      const ready = await page.evaluate(({search, page_loaded_assertion: text}) => search ?
-        !!document.querySelector(search.itemSelector) ||
-          [...document.querySelectorAll(search.emptySelector)].some(el => search.emptyTexts.some(s => el.textContent.includes(s))) :
-        document.documentElement.outerHTML.includes(text), input);
+      const ready = await page.evaluate(({search, page_loaded_assertion: text}) => {
+        if (search) return !!document.querySelector(search.itemSelector) ||
+          [...document.querySelectorAll(search.emptySelector)].some(el => search.emptyTexts.some(s => el.textContent.includes(s)));
+        if (location.hostname === 'jp.mercari.com' && location.pathname.startsWith('/item/')) {
+          const price = document.querySelector('[data-testid="price"], [data-testid="converted-currency-section"] > p:nth-child(3)');
+          const sold = document.querySelector('div[role="img"][data-testid="thumbnail-sticker"][aria-label="売り切れ"]');
+          return !!document.querySelector('meta[property="og:title"][content]') && (/[0-9]/.test(price?.textContent || '') || !!sold);
+        }
+        return document.documentElement.outerHTML.includes(text);
+      }, input);
       if (ready) return {success: true, url: page.url(), content: await page.content()};
     }
     await delay(500);

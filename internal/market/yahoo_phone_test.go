@@ -125,3 +125,25 @@ func TestYahooPhoneItemsCanonicalRoute(t *testing.T) {
 		t.Fatalf("page without sort gave %+v, %v, want TargetMismatch", items, err)
 	}
 }
+
+func TestYahooRenderedSearchCanonicalRedirect(t *testing.T) {
+	target := SearchURL(model.Yahoo, condition(t, model.Yahoo, `{"keyword":"test"}`))
+	u, _ := url.Parse(target)
+	q := u.Query()
+	q.Del("p")
+	q.Del("b")
+	u.Path += "/test/0"
+	ok := true
+	page := htmlResponse{Success: &ok, Content: `<div class="Result__body"><ul class="Products__items"><li class="Product">sample</li></ul></div>`}
+	u.RawQuery = q.Encode()
+	page.URL = u.String()
+	if cards, err := searchCards(page, target, yahooRules); err != nil || cards.Length() != 1 {
+		t.Fatalf("equivalent redirect: %v", err)
+	}
+	q.Del("s1")
+	u.RawQuery = q.Encode()
+	page.URL = u.String()
+	if _, err := searchCards(page, target, yahooRules); err != TargetMismatch {
+		t.Fatalf("missing sort: %v", err)
+	}
+}
