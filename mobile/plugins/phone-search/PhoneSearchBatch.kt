@@ -27,7 +27,15 @@ import java.util.concurrent.TimeUnit
 
 internal data class PhoneTask(val site: String, val id: String, val url: String, val requiresYahooLogin: Boolean)
 
-internal data class PhoneCapture(val pageUrl: String, val items: JSONArray, val report: String)
+internal data class PhoneCapture(val pageUrl: String, val items: JSONArray, val report: String, val detail: JSONObject? = null)
+
+internal fun validatePhoneSession(origin: String, token: String) {
+  val uri = URI(origin)
+  val local = uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
+  require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null &&
+    uri.path in setOf("", "/") && (uri.scheme == "https" || (BuildConfig.DEBUG && local && uri.scheme == "http")))
+  require(token.matches(Regex("[a-zA-Z0-9_-]{43}")))
+}
 
 private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
   .retryOnConnectionFailure(false).callTimeout(15, TimeUnit.SECONDS).build()
@@ -42,11 +50,7 @@ internal class PhoneSearchBatch(val tasks: List<PhoneTask>, origin: String, priv
   var stop: (() -> Unit)? = null
 
   init {
-    val uri = URI(origin)
-    val local = uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
-    require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null &&
-      uri.path in setOf("", "/") && (uri.scheme == "https" || (BuildConfig.DEBUG && local && uri.scheme == "http")))
-    require(token.matches(Regex("[a-zA-Z0-9_-]{43}")))
+    validatePhoneSession(origin, token)
   }
 
   fun cancelUpload() {

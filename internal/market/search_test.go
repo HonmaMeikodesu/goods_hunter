@@ -2,6 +2,7 @@ package market
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,14 +21,18 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func fakeFC(t *testing.T, serve func(*http.Request) (int, any)) *Client {
+func fakeCollector(t *testing.T, serve func(*http.Request) (int, any)) *Client {
 	t.Helper()
-	fc := config.FC{AccessKeyID: "test-key", AccessKeySecret: "test-secret", URL: "https://fc.test/direct",
-		YahooFleamarketURL: "https://fc.test/flea/search", XianyuURL: "https://fc.test/xianyu/search"}
-	c := New(fc, config.Yahoo{})
+	endpoints := config.Collector{Backend: config.CollectorSelfHosted, PageURL: "http://127.0.0.1:19000/direct",
+		YahooFleamarketURL: "http://127.0.0.1:19001/flea/search", XianyuURL: "http://127.0.0.1:19002/xianyu/search"}
+	c := New(endpoints, config.Yahoo{})
+	if c.http.Transport.(*http.Transport).Proxy != nil {
+		t.Fatal("collector traffic must connect directly")
+	}
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Authorization"), "ACS3-HMAC-SHA256 Credential=test-key,") {
-			t.Fatalf("unexpected FC request %s %s", r.Method, r.URL)
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Authorization") != "" || r.Header.Get("X-Acs-Date") != "" {
+			t.Fatalf("unexpected collector request %s %s", r.Method, r.URL)
 		}
 		defer r.Body.Close()
 		status, result := serve(r)
@@ -58,6 +63,52 @@ func TestAuthorizationMatchesAliCloudUtility(t *testing.T) {
 	want := "ACS3-HMAC-SHA256 Credential=test-key,SignedHeaders=content-type;x-acs-date,Signature=e526e825fa7f418c98d130e72ce4f4a0e8f3ef8f0e06f0c8083da00518c8bdaf"
 	if actual != want {
 		t.Fatalf("signature = %q, want %q", actual, want)
+	}
+}
+
+func TestFCCollectorSignsRequests(t *testing.T) {
+	const endpoint = "https://fc.example.net/invoke?qualifier=LATEST"
+	c := New(config.Collector{
+		Backend: config.CollectorFC, PageURL: endpoint, AccessKeyID: "fixture-key", AccessKeySecret: "fixture-secret",
+	}, config.Yahoo{})
+	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		date := r.Header.Get("X-Acs-Date")
+		if r.URL.String() != endpoint || r.Method != http.MethodPost || date == "" ||
+			r.Header.Get("Authorization") != authorization(r.URL, date, "fixture-key", "fixture-secret") {
+			t.Fatal("invalid FC request")
+		}
+		defer r.Body.Close()
+		return &http.Response{StatusCode: http.StatusGatewayTimeout, Body: http.NoBody}, nil
+	})
+	if _, err := c.render(t.Context(), htmlRequest{TargetURL: "https://site.example"}); !errors.Is(err, FCTimeout) {
+		t.Fatalf("FC returned %v, want %s", err, FCTimeout)
+	}
+}
+
+func TestCollectorCheckDetectsMisroutedTunnel(t *testing.T) {
+	c := New(config.Collector{Backend: config.CollectorSelfHosted, PageURL: "http://127.0.0.1:19000/",
+		YahooFleamarketURL: "http://127.0.0.1:19001/search", XianyuURL: "http://127.0.0.1:19002/search"}, config.Yahoo{})
+	sources := map[string]string{"19000": "page", "19001": "yahooFleamarket", "19002": "xianyu"}
+	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/health" || r.Body != nil {
+			t.Fatalf("unexpected health request %s %s", r.Method, r.URL)
+		}
+		raw, err := json.Marshal(map[string]any{"success": true, "source": sources[r.URL.Port()]})
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+	})
+	if err := c.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.endpoints.XianyuURL = c.endpoints.YahooFleamarketURL
+	if err := c.Check(t.Context()); !errors.Is(err, InvalidResponse) {
+		t.Fatalf("misrouted health check = %v, want %s", err, InvalidResponse)
+	}
+	c.endpoints.XianyuURL = "http://collector.example/search"
+	if err := c.Check(t.Context()); !errors.Is(err, CollectorConfiguration) {
+		t.Fatalf("unsafe HTTP endpoint = %v, want %s", err, CollectorConfiguration)
 	}
 }
 
@@ -202,7 +253,7 @@ func TestSurugayaSearchParsesPageWithShopOffers(t *testing.T) {
 	}
 	fixture.WriteString(`</div></div>`)
 	pageHTML := fixture.String()
-	client := fakeFC(t, func(r *http.Request) (int, any) {
+	client := fakeCollector(t, func(r *http.Request) (int, any) {
 		var payload htmlRequest
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
@@ -326,7 +377,7 @@ func TestSearchHTMLFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			var offsets []string
-			client := fakeFC(t, func(r *http.Request) (int, any) {
+			client := fakeCollector(t, func(r *http.Request) (int, any) {
 				var payload htmlRequest
 				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 					t.Fatal(err)
@@ -339,7 +390,7 @@ func TestSearchHTMLFixtures(t *testing.T) {
 					}
 				}
 				if payload.Search == nil || payload.Assertion == "" || payload.Retries == 0 {
-					t.Fatalf("incomplete HTML FC request: %+v", payload)
+					t.Fatalf("incomplete HTML collector request: %+v", payload)
 				}
 				return 200, map[string]any{"success": true, "content": string(raw) + string(raw), "url": payload.TargetURL}
 			})
@@ -397,7 +448,7 @@ func TestSearchPageEvidence(t *testing.T) {
 func TestFleamarketChecksEveryPageAndBuildsTrustedLinks(t *testing.T) {
 	var pages []int
 	stale := false
-	c := fakeFC(t, func(r *http.Request) (int, any) {
+	c := fakeCollector(t, func(r *http.Request) (int, any) {
 		var input struct {
 			Keyword    string
 			Page       int
@@ -438,7 +489,7 @@ func TestFleamarketChecksEveryPageAndBuildsTrustedLinks(t *testing.T) {
 func TestXianyuContractAndPriceFilters(t *testing.T) {
 	badCurrency := false
 	blocked := false
-	c := fakeFC(t, func(r *http.Request) (int, any) {
+	c := fakeCollector(t, func(r *http.Request) (int, any) {
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload) != 1 ||
 			payload["keyword"] != "面码" || r.URL.Path != "/xianyu/search" {
@@ -471,17 +522,17 @@ func TestXianyuContractAndPriceFilters(t *testing.T) {
 	}
 	blocked = true
 	if _, err := c.Search(t.Context(), model.Xianyu, filter); FailureOf(err) != "CHALLENGE_REQUIRED" {
-		t.Fatalf("FC challenge returned %v", err)
+		t.Fatalf("collector challenge returned %v", err)
 	}
 }
 
 func TestCollectorFixtureServer(t *testing.T) {
-	base := os.Getenv("GOODS_HUNTER_TEST_FC_URL")
+	base := os.Getenv("GOODS_HUNTER_TEST_PAGE_URL")
 	if base == "" {
-		t.Skip("set GOODS_HUNTER_TEST_FC_URL to run companion collector fixtures")
+		t.Skip("set GOODS_HUNTER_TEST_PAGE_URL to run companion collector fixtures")
 	}
-	c := New(config.FC{URL: base, YahooFleamarketURL: os.Getenv("GOODS_HUNTER_TEST_FLEA_URL"),
-		XianyuURL: os.Getenv("GOODS_HUNTER_TEST_XIANYU_URL"), AccessKeyID: "fixture", AccessKeySecret: "fixture"}, config.Yahoo{})
+	c := New(config.Collector{Backend: config.CollectorSelfHosted, PageURL: base, YahooFleamarketURL: os.Getenv("GOODS_HUNTER_TEST_FLEA_URL"),
+		XianyuURL: os.Getenv("GOODS_HUNTER_TEST_XIANYU_URL")}, config.Yahoo{})
 	for _, tc := range []struct {
 		site    model.Site
 		keyword string

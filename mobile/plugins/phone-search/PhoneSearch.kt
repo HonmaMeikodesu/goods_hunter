@@ -926,6 +926,22 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
   override fun getName() = MODULE_NAME
 
   @ReactMethod
+  fun proxySettings(command: String, argument: String, promise: Promise) =
+    MarketProxy.edit(context, command, argument, promise)
+
+  @ReactMethod
+  fun schedule(server: String, token: String, enabled: Boolean, promise: Promise) {
+    UiThreadUtil.runOnUiThread {
+      try {
+        ScheduledSearchService.setEnabled(context, server, token, enabled)
+        promise.resolve(null)
+      } catch (_: Exception) {
+        promise.reject("scheduled_search", "后台采集服务启动失败，请在前台重新打开应用。")
+      }
+    }
+  }
+
+  @ReactMethod
   fun runBatch(pages: ReadableArray, server: String, token: String, promise: Promise) {
     val batch = try {
       require(pages.size() > 0)
@@ -1244,7 +1260,10 @@ class PhoneSearchActivity : Activity() {
     yahooRedirectTarget = null
     yahooDocumentRedirect = null
     yahooProbeAwaitingCommit = yahooProbeOnly
-    browser.loadUrl(url)
+    MarketProxy.ready(this) { ready ->
+      if (isFinishing || isDestroyed) return@ready
+      if (ready) browser.loadUrl(url) else message.text = "代理启动失败，请检查手机代理设置。"
+    }
   }
 
   private fun blockYahooNavigation(url: Uri, redirect: Boolean) {

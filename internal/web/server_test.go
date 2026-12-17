@@ -110,7 +110,7 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	mail := &mailCapture{}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	auth := accounts.New(db, cache, mail, "operator@example.invalid", cfg.PublicURL)
-	service := hunter.New(t.Context(), cfg, db, cache, market.New(cfg.FC, cfg.Yahoo), mail, logger)
+	service := hunter.New(t.Context(), cfg, db, cache, market.New(cfg.Collector, cfg.Yahoo), mail, logger)
 	if err := service.Restore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +198,9 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	call("GET", mobile+"state", "", "", oldCookies, 401, "010102")
 	call("GET", mobile+"state", "", "", nil, 401, "010102", oldToken)
 	call("GET", mobile+"tasks", "", "", oldCookies, 401, "010102")
+	for _, route := range []string{"collector", "phone-work", "phone-result"} {
+		call("POST", mobile+route, "application/json", `{}`, oldCookies, 401, "010102")
+	}
 	call("POST", mobile+"phone-search", "application/json", `{}`, oldCookies, 401, "010102")
 	call("GET", mobile+"discoveries", "", "", oldCookies, 401, "010102")
 	passwordOnly, _ := json.Marshal(credentials{Email: legacyEmail, Password: password})
@@ -209,6 +212,13 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		t.Fatal("mobile login did not return a session token")
 	}
 	token := session.Data.Token
+	call("POST", mobile+"collector", "application/json", `{"backend":"invalid"}`, nil, 400, "040001", token)
+	call("POST", mobile+"collector", "application/json", `{"backend":"fc"}`, nil, 400, "040008", token)
+	call("POST", mobile+"phone-result", "application/json", `{"runId":"stale"}`, nil, 400, "030502", token)
+	if out := call("POST", mobile+"phone-work", "application/json", `{}`, nil, 200, "200", token); !strings.Contains(out.Body.String(), `"enabled":false`) {
+		t.Fatal("phone work available before switching")
+	}
+
 	defer auth.LogoutMobile(t.Context(), connectionCode, token)
 	keyDigest := sha256.Sum256([]byte(connectionCode + "\x00" + token))
 	sessionKey := "goods-hunter:mobile-session:" + hex.EncodeToString(keyDigest[:])

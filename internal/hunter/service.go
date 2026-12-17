@@ -20,9 +20,13 @@ import (
 	"github.com/HonmaMeikodesu/goods_hunter/internal/store"
 )
 
-type Collector interface {
+type taskCollector interface {
 	Search(context.Context, model.Site, model.Condition) ([]model.Item, error)
 	Snapshot(context.Context, model.Condition) (model.Snapshot, error)
+}
+
+type Collector interface {
+	taskCollector
 	YahooHeartbeat(context.Context) string
 }
 
@@ -31,6 +35,7 @@ type Service struct {
 	db               *store.Store
 	cache            *redis.Client
 	collector        Collector
+	scheduled        scheduledCollectors
 	sender           notify.Sender
 	logger           *slog.Logger
 	cfg              config.Config
@@ -62,14 +67,22 @@ type job struct {
 func New(ctx context.Context, cfg config.Config, db *store.Store, cache *redis.Client, collector Collector, sender notify.Sender, logger *slog.Logger) *Service {
 	return &Service{
 		ctx: ctx, cfg: cfg, db: db, cache: cache, collector: collector, sender: sender, logger: logger,
-		cron: cron.New(cron.WithLocation(cfg.Location)),
-		jobs: make(map[jobKey]*job), queue: make(chan struct{}, 1),
+		scheduled: newScheduledCollectors(cfg),
+		cron:      cron.New(cron.WithLocation(cfg.Location)),
+		jobs:      make(map[jobKey]*job), queue: make(chan struct{}, 1),
 		scans: make(map[string]map[model.Site]*siteScan), scanSlots: make(chan struct{}, 3),
 		discoverySignals: make(map[string]chan struct{}),
 	}
 }
 
 func (s *Service) Restore(ctx context.Context) error {
+	choices, err := s.db.ScheduledCollectors(ctx)
+	if err != nil {
+		return err
+	}
+	for owner, backend := range choices {
+		s.scheduled.choices[owner] = config.CollectorBackend(backend)
+	}
 	watchers, err := s.db.Watchers(ctx, "")
 	if err != nil {
 		return err
@@ -110,7 +123,7 @@ func (s *Service) Register(ctx context.Context, w model.Watcher) error {
 		if err := s.db.CheckDetailDuplicate(ctx, w); err != nil {
 			return err
 		}
-		snapshot, err := s.collector.Snapshot(ctx, condition)
+		snapshot, err := s.dispatch(w.Owner).Snapshot(ctx, condition)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -305,8 +318,12 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	if !manual && frozen(w, time.Now().In(s.cfg.Location)) {
 		return nil
 	}
+	var collector taskCollector = s.collector
+	if !manual {
+		collector = s.dispatch(w.Owner)
+	}
 	if w.Site == model.Surveillance {
-		s.surveil(ctx, j, generation, w)
+		s.surveil(ctx, j, generation, w, collector)
 		return nil
 	}
 	condition, err := model.ReadCondition(w.Site, w.Condition)
@@ -314,7 +331,7 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	if err != nil {
 		err = market.InvalidRequest
 	} else {
-		items, err = s.collector.Search(ctx, w.Site, condition)
+		items, err = collector.Search(ctx, w.Site, condition)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -332,7 +349,12 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	if j.deleted || generation != j.generation {
 		return problem.TaskNotFound
 	}
-	saved, err := s.db.AcceptSearch(ctx, w, condition, items, manual)
+	var saved int
+	if _, phone := collector.(phoneCollector); phone {
+		saved, err = s.db.AcceptScheduledPhoneResults(ctx, w, condition, items)
+	} else {
+		saved, err = s.db.AcceptSearch(ctx, w, condition, items, manual)
+	}
 	if err != nil {
 		s.logWatcherError(j, err)
 		return err
@@ -343,13 +365,13 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	return nil
 }
 
-func (s *Service) surveil(ctx context.Context, j *job, generation uint64, w model.Watcher) {
+func (s *Service) surveil(ctx context.Context, j *job, generation uint64, w model.Watcher, collector taskCollector) {
 	condition, err := model.ReadCondition(w.Site, w.Condition)
 	if err != nil {
 		s.logWatcherError(j, err)
 		return
 	}
-	next, fetchErr := s.collector.Snapshot(ctx, condition)
+	next, fetchErr := collector.Snapshot(ctx, condition)
 	if fetchErr != nil && (!condition.TrackPrice || ctx.Err() != nil) {
 		s.logWatcherError(j, fetchErr)
 		return

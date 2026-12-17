@@ -5,9 +5,9 @@ cd "$(dirname "$0")/.."
 scratch="$(mktemp -d)"
 mysql_test=""
 redis_test=""
-fc_test=""
+collector_test=""
 cleanup() {
-  for container in "$fc_test" "$redis_test" "$mysql_test"; do
+  for container in "$collector_test" "$redis_test" "$mysql_test"; do
     if [[ -n "$container" ]]; then
       docker rm -f "$container" >/dev/null 2>&1 || true
     fi
@@ -43,15 +43,15 @@ export GOODS_HUNTER_TEST_REDIS_URL="redis://$redis_addr/0"
 
 if [[ -n "${GOODS_HUNTER_TEST_COLLECTOR:-}" ]]; then
   collector_dir="$(cd "$GOODS_HUNTER_TEST_COLLECTOR" && pwd)"
-  fc_test="$(docker run --rm --pull=never --detach --memory=1024m --shm-size=256m \
+  collector_test="$(docker run --rm --pull=never --detach --memory=1024m --shm-size=256m \
     --publish 127.0.0.1::9000 --publish 127.0.0.1::9001 --publish 127.0.0.1::9002 \
     --mount "type=bind,source=$collector_dir,target=/collector,readonly" \
     --mount "type=bind,source=$PWD/test/fixtures/search,target=/fixtures,readonly" \
-    --entrypoint python "${SEARCH_SCAN_FC_TEST_IMAGE:-bypass-cloudflare:latest}" \
+    --entrypoint python "${SEARCH_SCAN_TEST_IMAGE:-goods-hunter-collector:local}" \
     -B -u /fixtures/scan_fixture_server.py)"
-  export GOODS_HUNTER_TEST_FC_URL="http://$(docker port "$fc_test" 9000/tcp)"
-  export GOODS_HUNTER_TEST_FLEA_URL="http://$(docker port "$fc_test" 9001/tcp)/search"
-  export GOODS_HUNTER_TEST_XIANYU_URL="http://$(docker port "$fc_test" 9002/tcp)/search"
+  export GOODS_HUNTER_TEST_PAGE_URL="http://$(docker port "$collector_test" 9000/tcp)"
+  export GOODS_HUNTER_TEST_FLEA_URL="http://$(docker port "$collector_test" 9001/tcp)/search"
+  export GOODS_HUNTER_TEST_XIANYU_URL="http://$(docker port "$collector_test" 9002/tcp)/search"
 fi
 
 go build -o "$scratch/goods-hunter" ./cmd/goods-hunter

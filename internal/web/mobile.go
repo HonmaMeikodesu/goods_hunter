@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HonmaMeikodesu/goods_hunter/internal/config"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/hunter"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/market"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/model"
@@ -23,6 +24,9 @@ func (s *server) registerMobileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/mobile/state", s.mobileHTTPS(s.withMobileLogin(s.mobileState)))
 	mux.HandleFunc("GET /api/mobile/tasks", s.mobileHTTPS(s.withMobileLogin(s.mobileTasks)))
 	mux.HandleFunc("POST /api/mobile/mode", s.mobileHTTPS(s.withMobileLogin(s.mobileMode)))
+	mux.HandleFunc("POST /api/mobile/collector", s.mobileHTTPS(s.withMobileLogin(s.mobileCollector)))
+	mux.HandleFunc("POST /api/mobile/phone-result", s.mobileHTTPS(s.withMobileLogin(s.mobilePhoneResult)))
+	mux.HandleFunc("POST /api/mobile/phone-work", s.mobileHTTPS(s.withMobileLogin(s.mobilePhoneWork)))
 	mux.HandleFunc("POST /api/mobile/scan", s.mobileHTTPS(s.withMobileLogin(s.mobileScan)))
 	mux.HandleFunc("POST /api/mobile/phone-search", s.mobileHTTPS(s.withMobileLogin(s.mobilePhoneSearch)))
 	mux.HandleFunc("GET /api/mobile/products", s.mobileHTTPS(s.withMobileLogin(s.mobileProducts)))
@@ -118,8 +122,9 @@ func (s *server) withMobileLogin(handler authedHandler) http.HandlerFunc {
 
 type mobileState struct {
 	hunter.ActiveState
-	Active        bool `json:"active"` // Older clients use this flag to enable manual searches.
-	RemoteBrowser bool `json:"remoteBrowser,omitempty"`
+	Collector     hunter.CollectorState `json:"collector"`
+	Active        bool                  `json:"active"` // Older clients use this flag to enable manual searches.
+	RemoteBrowser bool                  `json:"remoteBrowser,omitempty"`
 }
 
 func (s *server) mobileState(r *http.Request, owner string) (any, error) {
@@ -235,7 +240,31 @@ func (s *server) mobileScan(r *http.Request, owner string) (any, error) {
 }
 
 func (s *server) scanResponse(owner string, state hunter.ActiveState) mobileState {
-	return mobileState{ActiveState: state, Active: true, RemoteBrowser: s.browsers.has(owner)}
+	return mobileState{ActiveState: state, Collector: s.hunters.ScheduledCollector(owner), Active: true, RemoteBrowser: s.browsers.has(owner)}
+}
+
+func (s *server) mobileCollector(r *http.Request, owner string) (any, error) {
+	var input struct{ Backend config.CollectorBackend }
+	if err := decodeJSON(r, &input); err != nil {
+		return nil, err
+	}
+	if err := s.hunters.SwitchCollector(r.Context(), owner, input.Backend); err != nil {
+		return nil, err
+	}
+	return s.hunters.ScheduledCollector(owner), nil
+}
+
+func (s *server) mobilePhoneWork(r *http.Request, owner string) (any, error) {
+	return s.hunters.WaitForPhoneWork(r.Context(), owner)
+}
+
+func (s *server) mobilePhoneResult(r *http.Request, owner string) (any, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, 384*1024)
+	var result hunter.PhoneResult
+	if err := decodeJSON(r, &result); err != nil {
+		return nil, err
+	}
+	return nil, s.hunters.PhoneResult(owner, result)
 }
 
 func (s *server) mobilePhoneSearch(r *http.Request, owner string) (any, error) {

@@ -227,3 +227,10 @@ CREATE TABLE IF NOT EXISTS `active_search_product` (
   KEY (`userEmail`,`viewed`,`foundAt`,`id`),
   FOREIGN KEY (`userEmail`) REFERENCES `user`(`email`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `scheduled_collector` (
+  `userEmail` varchar(255) NOT NULL,
+  `backend` varchar(24) NOT NULL,
+  PRIMARY KEY (`userEmail`),
+  FOREIGN KEY (`userEmail`) REFERENCES `user`(`email`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB;

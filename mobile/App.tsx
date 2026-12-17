@@ -14,7 +14,7 @@ import { CornflowerProvider, useCornflower } from './design/menma/react-native';
 import { Action, ThemePressable } from './action';
 import {
   ExpiredSession, login, readSession, request, savePhoneSearchReceipt, saveSession, sites, waitForDiscoveries,
-  type ActiveState, type PriceTrack, type Product, type Session, type Site, type SiteStatus, type SiteTasks,
+  type ActiveState, type CollectorBackend, type CollectorState, type PriceTrack, type Product, type Session, type Site, type SiteStatus, type SiteTasks,
 } from './api';
 import { DashboardTabs, PanelLink, SearchButton, SettingsToggle, type DashboardTab } from './dashboard-ui';
 import {
@@ -33,6 +33,11 @@ const nativePhoneSearch = Platform.OS === 'android' ? NativeModules.GoodsHunterP
 const phoneSearch: PhoneSearchBrowser | undefined =
   typeof nativePhoneSearch?.check === 'function' && typeof nativePhoneSearch.prepare === 'function' &&
   typeof nativePhoneSearch.runBatch === 'function' ? nativePhoneSearch : undefined;
+const phoneAgent: {
+  schedule(server: string, token: string, enabled: boolean): Promise<void>;
+  proxySettings(command: string, value: string): Promise<string>;
+} | undefined = typeof nativePhoneSearch?.schedule === 'function' ? nativePhoneSearch : undefined;
+const collectorLabels = { fc: '阿里云 FC', 'self-hosted': '服务端容器', phone: '手机' } as const;
 const androidNotifications: {
   start(server: string, token: string): Promise<void>;
   resume(server: string, token: string): Promise<boolean>;
@@ -40,8 +45,8 @@ const androidNotifications: {
 } | undefined = Platform.OS === 'android' ? NativeModules.GoodsHunterDiscoveryNotifications : undefined;
 const taskRoute = phoneSearch ? 'tasks?' + Object.keys(sites).map(site => 'phoneSearch=' + site).join('&') : 'tasks';
 const tabTitles: Record<DashboardTab, string> = { discoveries: '谷子猎手', search: '搜索', tracking: '商品追踪', settings: '设置' };
-const detailTitles = { receipt: '同步回执', 'add-tracking': '添加追踪', connection: '连接设置', updates: '应用更新' } as const;
-type DashboardDetail = { page: 'receipt' | 'connection' | 'updates' } |
+const detailTitles = { receipt: '同步回执', 'add-tracking': '添加追踪', connection: '连接设置', collector: '定时采集', proxy: '手机代理', updates: '应用更新' } as const;
+type DashboardDetail = { page: 'receipt' | 'connection' | 'updates' | 'collector' | 'proxy' } |
   { page: 'add-tracking'; initialLink: string; from: DashboardTab };
 type SearchDiagnostic = { site: Site; keyword: string; text: string };
 
@@ -56,6 +61,7 @@ function AppContent() {
   const [loginError, setLoginError] = useState('');
   useEffect(() => {
     readSession().catch(() => null).then(result => {
+      if (!result) void phoneAgent?.schedule('', '', false).catch(() => {});
       if (!result) void androidNotifications?.stop().catch(() => {});
       setSession(result);
     });
@@ -68,6 +74,7 @@ function AppContent() {
     if (next) await saveSession(next);
     else {
       if (session && !message) void request(session, 'logout', {}).catch(() => {});
+      await phoneAgent?.schedule('', '', false).catch(() => {});
       await androidNotifications?.stop().catch(() => {});
       await saveSession(null).catch(() => {});
     }
@@ -151,6 +158,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [searchDiagnostic, setSearchDiagnostic] = useState<SearchDiagnostic>();
   const [phoneSelection, setPhoneSelection] = useState<PhoneSearchGroup[] | null>(null);
@@ -214,6 +222,10 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       ]);
       if (signal?.aborted || refreshID.current !== id) return false;
       setState(next);
+      if (next.collector && AppState.currentState === 'active') {
+        await phoneAgent?.schedule(session.server, session.token, next.collector.backend === 'phone');
+      }
+      if (signal?.aborted || refreshID.current !== id) return false;
       setProducts(items);
       setError('');
       return true;
@@ -290,6 +302,30 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       void updater.cancelApk();
     };
   }, [refresh, refreshTasks, session, showError, updater]);
+
+  async function switchCollector(backend: CollectorBackend) {
+    if (switching || !state?.collector) return;
+    setSwitching(true);
+    setError('');
+    try {
+      const collector = await request<CollectorState>(session, 'collector', { backend });
+      refreshID.current++;
+      setState(current => current && { ...current, collector });
+      await phoneAgent?.schedule(session.server, session.token, backend === 'phone');
+    } catch (cause) {
+      showError(cause);
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab !== 'settings' || state?.collector?.backend !== 'phone' || detail?.page === 'proxy') return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active' && !switching) void refresh();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [state?.collector?.backend, tab, detail, switching, refresh]);
 
   async function toggleNotifications() {
     if (!androidNotifications || notificationBusy) return;
@@ -488,12 +524,40 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       onAdded={() => setDetail(current => current === detail ? null : current)} onError={showError} />;
   } else if (tab === 'settings') {
     if (detail?.page === 'updates') secondaryPage = <UpdatePanel updater={updater} />;
+    else if (detail?.page === 'proxy') secondaryPage = <ProxyPanel />;
+    else if (detail?.page === 'collector') secondaryPage = <View style={styles.sectionStack}>
+      <Text style={styles.subtle}>本账号的所有定时搜索和单品追踪从下一次执行起使用所选采集端。</Text>
+      {state?.collector ? <View accessibilityRole="radiogroup" style={styles.panel}>
+        {(Object.keys(collectorLabels) as CollectorBackend[]).map(backend =>
+          <Choice key={backend} label={collectorLabels[backend]} selected={state.collector?.backend === backend}
+            disabled={switching || (backend === 'phone' && !phoneAgent)}
+            onPress={() => void switchCollector(backend)} />)}
+      </View> : <Text style={styles.warning}>请先更新谷子猎手服务端。</Text>}
+      {switching ? <ActivityIndicator color={colors.primary} /> : null}
+      {state?.collector?.backend === 'phone' ? <Text accessibilityLiveRegion="polite"
+        style={state.collector.phoneOnline ? styles.success : styles.warning}>
+        {state.collector.phoneOnline ? '手机在线，正在接收任务' : '手机尚未连接，离线期间跳过当次任务'}
+      </Text> : null}
+      <Text style={styles.subtle}>手机仅提取搜索结果的第一页。后台服务被系统停止后，重新打开 App 即可恢复。离线任务不补跑。</Text>
+      {phoneAgent ? <View style={styles.panel}><PanelLink label="手机代理" summary="配置海外站点的订阅和节点"
+        onPress={() => setDetail({ page: 'proxy' })} /></View> : null}
+    </View>;
     else if (detail?.page === 'connection') secondaryPage = <View style={styles.paddedPanel}>
       <Text style={styles.siteName}>{state ? '已验证连接' : '服务地址'}</Text>
       <Text selectable style={styles.subtle}>{session.server}</Text>
       <View style={styles.inlineActions}><Action label="退出登录" onPress={() => onExit()} /></View>
     </View>;
     else secondaryPage = <>
+      <View style={styles.sectionStack}>
+        <Text accessibilityRole="header" style={styles.heading}>采集</Text>
+        <View style={styles.panel}>
+          <PanelLink label="定时采集" summary={state?.collector ? collectorLabels[state.collector.backend] +
+            (state.collector.backend === 'phone' ? (state.collector.phoneOnline ? ' · 在线' : ' · 未连接') : '') : '选择采集端'}
+            onPress={() => setDetail({ page: 'collector' })} />
+          {phoneAgent ? <><View style={styles.divider} /><PanelLink label="手机代理" summary="订阅与节点"
+            onPress={() => setDetail({ page: 'proxy' })} /></> : null}
+        </View>
+      </View>
       {androidNotifications ? <View style={styles.sectionStack}>
         <Text accessibilityRole="header" style={styles.heading}>通知</Text>
         <View style={styles.panel}>
@@ -573,6 +637,90 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
       browser={phoneSearch} onSearch={searchOnPhone} onClose={closePhoneSearch} /> : null}
     {remoteBrowserTicket ? <RemoteBrowser key={remoteBrowserTicket} server={session.server} ticket={remoteBrowserTicket}
       onClose={closeRemoteBrowser} /> : null}
+  </>;
+}
+
+function Choice({ label, selected, disabled, onPress }: {
+  label: string; selected: boolean; disabled: boolean; onPress: () => void;
+}) {
+  const { colors } = useCornflower();
+  const styles = useStyles();
+  const ink = selected ? colors.onPrimaryContainer : colors.onSurface;
+  return <ThemePressable accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked: selected, disabled }}
+    disabled={disabled} onPress={onPress} ink={ink}
+    style={[styles.settingRow, selected && { backgroundColor: colors.primaryContainer }]}>
+    <Text style={[styles.siteName, styles.grow, { color: ink }]}>{label}</Text>
+    <Text aria-hidden style={[typography.titleLarge, { color: ink }]}>{selected ? '◉' : '○'}</Text>
+  </ThemePressable>;
+}
+
+type ProxySettings = { enabled: boolean; nodes: string[]; selected: number; delay?: number };
+
+function ProxyPanel() {
+  const { colors } = useCornflower();
+  const styles = useStyles();
+  const [config, setConfig] = useState<ProxySettings>();
+  const [url, setURL] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const edit = useCallback(async (command: string, argument = '') => {
+    if (!phoneAgent) return;
+    setError('');
+    setBusy(true);
+    try {
+      const result: ProxySettings = JSON.parse(await phoneAgent.proxySettings(command, argument));
+      setConfig(result);
+      if (command === 'import') setURL('');
+      if (command !== 'read') setExpanded(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => { void edit('read'); }, [edit]);
+  const selected = config?.nodes[config.selected];
+  return <>
+    <View style={styles.panel}>
+      <View style={styles.settingRow}>
+        <View style={styles.grow}>
+          <Text style={styles.siteName}>启用手机代理</Text>
+          <Text style={styles.subtle}>用于海外站点的内置搜索、登录和追踪。闲鱼和谷子猎手服务直连。</Text>
+        </View>
+        <SettingsToggle label="启用手机代理" value={!!config?.enabled} disabled={busy || !selected}
+          onValueChange={value => void edit('enable', String(value))} />
+      </View>
+      {selected ? <><View style={styles.divider} />
+        <PanelLink label="当前节点" summary={selected} disabled={busy} onPress={() => setExpanded(!expanded)} />
+      </> : null}
+    </View>
+    {busy ? <ActivityIndicator color={colors.primary} /> : null}
+    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+    {expanded && config ? <View style={styles.panel} accessibilityRole="radiogroup">
+      {config.nodes.map((label, index) => <Choice key={index} label={label} selected={config.selected === index}
+        disabled={busy} onPress={() => void edit('select', String(index))} />)}
+    </View> : null}
+    {selected && config ? <View style={styles.sectionStack}>
+      <Text style={styles.subtle}>已导入 {config.nodes.length} 个节点。点「当前节点」可切换。</Text>
+      {config.delay !== undefined ? <Text style={styles.success}>Mercari 连接成功 · {config.delay} ms</Text> : null}
+      <View style={styles.trackActions}>
+        <Action label="更新订阅" disabled={busy} onPress={() => void edit('refresh')} />
+        <Action label="测试连接" tonal disabled={busy || !config.enabled} onPress={() => void edit('test')} />
+      </View>
+    </View> : null}
+    <View style={styles.paddedPanel}>
+      <Text style={styles.siteName}>{selected ? '替换订阅' : '导入订阅'}</Text>
+      <Text style={styles.subtle}>目前仅支持 v2rayN 格式的订阅链接，不支持 Clash 或 Shadowsocks 格式。</Text>
+      <Text style={styles.subtle}>链接和节点凭据仅加密保存在本机。导入后请选择节点并开启代理。</Text>
+      <FormInput value={url} onChangeText={setURL} autoCorrect={false} autoCapitalize="none" autoComplete="off"
+        secureTextEntry accessibilityLabel="HTTPS 订阅链接" placeholder="粘贴 HTTPS 订阅链接" maxLength={4096} />
+      <View style={styles.trackActions}>
+        {selected || error ? <Action label="移除订阅" disabled={busy} onPress={() => Alert.alert('移除订阅？',
+          '将关闭代理并删除本机保存的链接和节点。', [{ text: '取消' }, { text: '移除', style: 'destructive', onPress: () => void edit('delete') }])} /> : null}
+        <Action label="导入" primary disabled={busy || !url.trim()} onPress={() => void edit('import', url)} />
+      </View>
+    </View>
   </>;
 }
 

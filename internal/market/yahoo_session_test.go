@@ -61,7 +61,7 @@ func TestManagedYahooSessionKeepsScopeAndRejectsStaleState(t *testing.T) {
 func TestYahooHeartbeatRequiresPersonalPageAndAuthenticationMarker(t *testing.T) {
 	target := "https://auctions.yahoo.co.jp/my"
 	body := `<main><a href="/my/bidding">入札中</a></main>`
-	c := fakeFC(t, func(r *http.Request) (int, any) {
+	c := fakeCollector(t, func(r *http.Request) (int, any) {
 		var request htmlRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
@@ -80,11 +80,11 @@ func TestYahooHeartbeatRequiresPersonalPageAndAuthenticationMarker(t *testing.T)
 		t.Fatalf("logged-in response returned %s", reason)
 	}
 	body = "<main>Not yet ready</main>"
-	if reason := c.YahooHeartbeat(t.Context()); reason != "FC_AUTH_UNVERIFIED" {
+	if reason := c.YahooHeartbeat(t.Context()); reason != "AUTH_UNVERIFIED" {
 		t.Fatalf("anonymous page returned %s", reason)
 	}
 	target = "https://login.yahoo.co.jp/config/login"
-	if reason := c.YahooHeartbeat(t.Context()); reason != "FC_NEEDS_LOGIN" {
+	if reason := c.YahooHeartbeat(t.Context()); reason != "NEEDS_LOGIN" {
 		t.Fatalf("login redirect returned %s", reason)
 	}
 }

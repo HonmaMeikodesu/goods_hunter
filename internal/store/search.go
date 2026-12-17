@@ -17,6 +17,11 @@ func (s *Store) AcceptSearch(ctx context.Context, w model.Watcher, search model.
 
 // AcceptPhoneResults records a single page and its completion time without completing the scheduled baseline.
 func (s *Store) AcceptPhoneResults(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item) (int, error) {
+	return s.acceptSearch(ctx, w, search, items, true, true)
+}
+
+// AcceptScheduledPhoneResults shares scheduled notification and baseline semantics.
+func (s *Store) AcceptScheduledPhoneResults(ctx context.Context, w model.Watcher, search model.Condition, items []model.Item) (int, error) {
 	return s.acceptSearch(ctx, w, search, items, false, true)
 }
 
@@ -37,7 +42,7 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 			}
 			return nil
 		}
-		if phone && len(items) == 0 {
+		if manual && phone && len(items) == 0 {
 			return rememberPhoneSearch(ctx, tx, w)
 		}
 		seen, err := existingIDs(ctx, tx, table, w.ID, items)
@@ -46,7 +51,7 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 		}
 		var pending []model.Item
 		if table.baseline {
-			pending, err = acceptBaselineSearch(ctx, tx, current, search, items, seen, !phone)
+			pending, err = acceptBaselineSearch(ctx, tx, current, search, items, seen, !phone || !manual)
 		} else {
 			for _, item := range items {
 				if !seen[item.ID] {
@@ -60,7 +65,7 @@ func (s *Store) acceptSearch(ctx context.Context, w model.Watcher, search model.
 		}
 		if len(pending) > 0 {
 			// Manual searches already show their results in the app.
-			notify := !manual && !phone
+			notify := !manual
 			saved, err = saveActiveProducts(ctx, tx, w.Owner, w.Site, pending, notify)
 			if err != nil {
 				return err

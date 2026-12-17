@@ -27,18 +27,20 @@ import (
 )
 
 type options struct {
-	initialize   bool
-	check        bool
-	yahooSession bool
-	fleaKeyword  string
+	initialize      bool
+	check           bool
+	checkCollectors bool
+	yahooSession    bool
+	fleaKeyword     string
 }
 
 func main() {
 	var opts options
 	flag.BoolVar(&opts.initialize, "init-db", false, "initialize or upgrade the MySQL schema and exit")
 	flag.BoolVar(&opts.check, "check", false, "check the database, Redis and application configuration without starting jobs")
-	flag.BoolVar(&opts.yahooSession, "check-yahoo-session", false, "check the managed Yahoo session via FC and exit")
-	flag.StringVar(&opts.fleaKeyword, "check-yahoo-fleamarket", "", "read one page from Yahoo!フリマ FC and exit")
+	flag.BoolVar(&opts.checkCollectors, "check-collectors", false, "check the three self-hosted collector endpoints without starting jobs")
+	flag.BoolVar(&opts.yahooSession, "check-yahoo-session", false, "check the managed Yahoo session via the page collector and exit")
+	flag.StringVar(&opts.fleaKeyword, "check-yahoo-fleamarket", "", "read one page from the Yahoo!フリマ collector and exit")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -54,7 +56,17 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	collector := market.New(cfg.FC, cfg.Yahoo)
+	if opts.checkCollectors || (opts.check && cfg.Collector.Backend == config.CollectorSelfHosted) {
+		selfHosted := market.New(config.SelfHostedCollector(), cfg.Yahoo)
+		if err := selfHosted.Check(ctx); err != nil {
+			return err
+		}
+		logger.Info("Self-hosted collector HTTP endpoints checked")
+		if !opts.check {
+			return nil
+		}
+	}
+	collector := market.New(cfg.Collector, cfg.Yahoo)
 	if opts.yahooSession {
 		if cfg.Yahoo.SessionFile == "" {
 			return errors.New("YAHOO_SESSION_FILE is required")
@@ -115,7 +127,7 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 	}
 	cancelSetup()
 	if opts.check {
-		logger.Info("MySQL schema, Redis and saved watchers checked")
+		logger.Info("MySQL schema, Redis and saved watchers checked", "collector_backend", cfg.Collector.Backend)
 		return nil
 	}
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -128,7 +140,7 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 		BaseContext: func(net.Listener) context.Context { return runCtx },
 	}
 	service.Start()
-	logger.Info("goods-hunter listening", "address", listener.Addr())
+	logger.Info("goods-hunter listening", "address", listener.Addr(), "collector_backend", cfg.Collector.Backend)
 	return serve(ctx, server, listener, service, cancelJobs)
 }
 

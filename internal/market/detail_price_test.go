@@ -61,7 +61,7 @@ func TestTrackedAuctionSnapshotChecksListingIdentity(t *testing.T) {
 	const html = `<meta property="og:title" content="Auction fixture">
 		<dl><dt>即決</dt><dd>8,000円</dd><dt>現在:</dt><dd><span>3,500</span>円</dd></dl>`
 	for _, id := range []string{"a123456", "a543210"} {
-		fc := fakeFC(t, func(r *http.Request) (int, any) {
+		fc := fakeCollector(t, func(r *http.Request) (int, any) {
 			var request htmlRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
 				request.TargetURL != DetailURL("yahoo", "a123456") {
@@ -101,7 +101,7 @@ func TestTrackedStockCanBeReadWithoutPriceMarkup(t *testing.T) {
 				t.Fatal(err)
 			}
 			link := DetailURL(tc.site, tc.id)
-			client := fakeFC(t, func(r *http.Request) (int, any) {
+			client := fakeCollector(t, func(r *http.Request) (int, any) {
 				var request htmlRequest
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
 					request.TargetURL != link || request.Assertion != "og:title" {
@@ -123,5 +123,25 @@ func TestTrackedStockCanBeReadWithoutPriceMarkup(t *testing.T) {
 				t.Fatalf("tracked snapshot = %+v (%v)", snapshot, err)
 			}
 		})
+	}
+}
+
+func TestPhoneDetailIdentityAndAvailability(t *testing.T) {
+	c := condition(t, model.Surveillance, `{"type":"yahoo","goodId":"a123456","trackPrice":true}`)
+	input := PhoneDetail{Name: "fixture", Price: "1,300円"}
+	if _, err := PhoneSnapshot(c, DetailURL("yahoo", "other"), &input); !errors.Is(err, TargetMismatch) {
+		t.Fatal("accepted different item")
+	}
+	url := DetailURL("yahoo", "a123456")
+	if snap, err := PhoneSnapshot(c, url, &input); err != nil || snap.Status != model.ListingOnSale || snap.Price != "¥1300" {
+		t.Fatalf("phone quote: %+v %v", snap, err)
+	}
+	input.Price = ""
+	if _, err := PhoneSnapshot(c, url, &input); !errors.Is(err, InvalidItems) {
+		t.Fatal("missing price must not imply sold")
+	}
+	input.Sold = true
+	if snap, err := PhoneSnapshot(c, url, &input); err != nil || snap.Status != model.ListingSoldOut {
+		t.Fatalf("ended auction: %+v %v", snap, err)
 	}
 }

@@ -100,33 +100,36 @@ private data class DiscoverySession(val origin: String, val token: String, val c
   fun matches(other: DiscoverySession) = origin == other.origin && token == other.token
 }
 
-private object DiscoverySessionStore {
-  private const val KEY_ALIAS = "goodsHunter.discoveryNotifications"
-  private const val CIPHER = "AES/GCM/NoPadding"
-  private const val IV_BYTES = 12
+internal class PrivateJsonFile(private val name: String, private val alias: String) {
+  private val CIPHER = "AES/GCM/NoPadding"
+  private val IV_BYTES = 12
 
-  private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "discovery-session"))
+  private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, name))
 
   private fun key(): SecretKey {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    val current = store.getKey(KEY_ALIAS, null) as? SecretKey
+    val current = store.getKey(alias, null) as? SecretKey
     if (current != null) return current
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-      init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+      init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
     }.generateKey()
   }
 
-  @Synchronized fun read(context: Context): DiscoverySession? = runCatching {
-    val encrypted = file(context).readFully()
+  fun delete(context: Context) = file(context).delete()
+
+  fun read(context: Context): JSONObject? {
+    val encrypted = try {
+      file(context).readFully()
+    } catch (_: java.io.FileNotFoundException) {
+      return null
+    }
     val cipher = Cipher.getInstance(CIPHER)
     cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, encrypted, 0, IV_BYTES))
-    val json = JSONObject(String(cipher.doFinal(encrypted, IV_BYTES, encrypted.size - IV_BYTES), Charsets.UTF_8))
-    DiscoverySession(json.getString("origin"), json.getString("token"), json.optString("cursor").ifEmpty { null })
-  }.getOrNull()
+    return JSONObject(String(cipher.doFinal(encrypted, IV_BYTES, encrypted.size - IV_BYTES), Charsets.UTF_8))
+  }
 
-  private fun write(context: Context, session: DiscoverySession) {
-    val json = JSONObject().put("origin", session.origin).put("token", session.token).put("cursor", session.cursor)
+  fun write(context: Context, json: JSONObject) {
     val cipher = Cipher.getInstance(CIPHER)
     cipher.init(Cipher.ENCRYPT_MODE, key())
     check(cipher.iv.size == IV_BYTES)
@@ -140,6 +143,19 @@ private object DiscoverySessionStore {
       file.failWrite(output)
       throw failure
     }
+  }
+}
+
+private object DiscoverySessionStore {
+  private val storage = PrivateJsonFile("discovery-session", "goodsHunter.discoveryNotifications")
+
+  @Synchronized fun read(context: Context): DiscoverySession? = runCatching {
+    val json = storage.read(context) ?: return null
+    DiscoverySession(json.getString("origin"), json.getString("token"), json.optString("cursor").ifEmpty { null })
+  }.getOrNull()
+
+  private fun write(context: Context, session: DiscoverySession) {
+    storage.write(context, JSONObject().put("origin", session.origin).put("token", session.token).put("cursor", session.cursor))
   }
 
   @Synchronized fun enable(context: Context, session: DiscoverySession) {
@@ -157,7 +173,7 @@ private object DiscoverySessionStore {
   }
 
   @Synchronized fun clear(context: Context, session: DiscoverySession? = null) {
-    if (session == null || read(context)?.matches(session) == true) file(context).delete()
+    if (session == null || read(context)?.matches(session) == true) storage.delete(context)
   }
 }
 

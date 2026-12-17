@@ -24,7 +24,9 @@ export type SiteStatus = {
   error?: string;
 };
 
-export type ActiveState = { sites: SiteStatus[]; remoteBrowser?: boolean };
+export type CollectorBackend = 'fc' | 'self-hosted' | 'phone';
+export type CollectorState = { backend: CollectorBackend; phoneOnline: boolean };
+export type ActiveState = { sites: SiteStatus[]; remoteBrowser?: boolean; collector?: CollectorState };
 
 export type SearchTask = {
   id: string;
@@ -163,6 +165,8 @@ async function requestResponse<T>(session: Session, route: string, body?: object
   if (reply.code === '040005') throw new Error('请粘贴支持站点的 HTTPS 商品详情链接。');
   if (reply.code === '040006') throw new Error('请输入有效的整数分钟数，最短 1 分钟。');
   if (reply.code === '040007') throw new Error('当前帐号还没有配置容器浏览器。');
+  if (reply.code === '040008') throw new Error('服务端缺少有效的 FC 配置，采集端未更改。');
+  if (reply.code === '040009') throw new Error('容器健康检查失败，采集端未更改。');
   if (route.startsWith('price-tracks') && ['030502', '030503'].includes(reply.code)) throw new Error('这条追踪已不可用，请刷新列表。');
   if (!response.ok || reply.code !== '200') throw new Error('操作失败，请稍后重试。');
   return { response, reply };

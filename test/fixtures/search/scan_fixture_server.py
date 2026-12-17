@@ -1,4 +1,4 @@
-"""Serve the real FC handlers with browser requests fulfilled from local fixtures."""
+"""Serve the real collector handlers with browser requests fulfilled from local fixtures."""
 
 import importlib.util
 import json
@@ -9,8 +9,8 @@ import sys
 from threading import Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 
-FC_SOURCE = Path("/collector")
-sys.path.insert(0, str(FC_SOURCE))
+COLLECTOR_SOURCE = Path("/collector")
+sys.path.insert(0, str(COLLECTOR_SOURCE))
 
 import bypass_cloudflare
 from playwright.async_api import async_playwright
@@ -164,7 +164,7 @@ async def connect_fixture_browser():
 
 
 def handler(name):
-    spec = importlib.util.spec_from_file_location(name, FC_SOURCE / "code" / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, COLLECTOR_SOURCE / "code" / f"{name}.py")
     entry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(entry)
     return entry.RequestHandler
@@ -186,5 +186,5 @@ if __name__ == "__main__":
     ]
     for server in servers[1:]:
         Thread(target=server.serve_forever, daemon=True).start()
-    print("Fixture FC handlers ready", flush=True)
+    print("Fixture collector handlers ready", flush=True)
     servers[0].serve_forever()

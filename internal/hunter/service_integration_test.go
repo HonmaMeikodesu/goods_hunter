@@ -304,6 +304,7 @@ func TestStorageSchedulingAndNotifications(t *testing.T) {
 	checkActiveSearch(t, s, collector, sender, owner, mercariID, cursor)
 	checkPriceTracking(t, s, collector, sender, owner)
 	checkStockTracking(t, s, collector, owner)
+	checkScheduledCollectors(t, s, owner, mercariID, raw, newService)
 }
 
 func checkPriceTracking(t *testing.T, s *Service, collector *fixtureCollector, sender *fixtureSender, owner string) {
@@ -667,7 +668,7 @@ func checkYahooAlert(t *testing.T, s *Service, collector *fixtureCollector, send
 	}
 	t.Cleanup(func() { _ = s.cache.Del(context.Background(), yahooAlertKey).Err() })
 	begin := len(sender.outbox)
-	for _, reason := range []string{"FC_CHECK_FAILED", "NEEDS_LOGIN", "OK", "COOKIES_EXPIRED"} {
+	for _, reason := range []string{"FC_CHECK_FAILED", string(market.CollectorRequestFailed), "NEEDS_LOGIN", "OK", "COOKIES_EXPIRED"} {
 		collector.heartbeat = reason
 		s.checkYahoo(ctx)
 	}
@@ -735,5 +736,111 @@ func TestFreezeAcrossMidnight(t *testing.T) {
 		if got := frozen(w, now); got != tc.want {
 			t.Errorf("frozen at %s = %v, want %v", now.Format("15:04"), got, tc.want)
 		}
+	}
+}
+
+func checkScheduledCollectors(t *testing.T, s *Service, owner, mercariID string, raw *sql.DB, restore func() *Service) {
+	t.Helper()
+	ctx := t.Context()
+	if err := s.SwitchCollector(ctx, owner, config.CollectorPhone); err != nil {
+		t.Fatal(err)
+	}
+	s = restore()
+	if s.ScheduledCollector(owner).Backend != config.CollectorPhone {
+		t.Fatal("lost phone choice on restart")
+	}
+	initial, err := s.db.DiscoveryUpdate(ctx, owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := s.findJob(jobKey{model.Mercari, mercariID})
+	tick := func() { s.run(ctx, search, search.generation) }
+	tick()
+	var misses int
+	if err := raw.QueryRow("SELECT COUNT(*) FROM search_scan_record WHERE watcherId=? AND outcome='PHONE_OFFLINE'", mercariID).Scan(&misses); err != nil || misses != 1 {
+		t.Fatalf("offline count: %d %v", misses, err)
+	}
+	result := func(work PhoneWork) PhoneResult {
+		if work.Site != model.Mercari || work.Detail {
+			t.Fatal("wrong job")
+		}
+		item := market.PhoneSearchItem{Href: "/item/m6789876", Name: "Scheduled", Price: "1300", Status: "STATUS_ON_SALE"}
+		return PhoneResult{PhoneSearchPage: market.PhoneSearchPage{PageURL: work.URL, Items: []market.PhoneSearchItem{item, item}}}
+	}
+	phoneExchange(t, s, owner, tick, result)
+	phoneExchange(t, s, owner, tick, result)
+	cursor := expectAlerts(t, s.db, owner, initial.Cursor, 1)
+	if last, err := s.LastPhoneSearches(ctx, owner); err != nil || last[model.Mercari][mercariID].IsZero() {
+		t.Fatal("scheduled task did not register phone completion")
+	}
+	watchers, err := s.List(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var track model.Watcher
+	for _, w := range watchers {
+		if w.Site == model.Surveillance && strings.Contains(w.Condition, "surugaya") {
+			track = w
+		}
+	}
+	if track.ID == "" {
+		t.Fatal("missing Surugaya track")
+	}
+	j := s.findJob(jobKey{model.Surveillance, track.ID})
+	trackTick := func() { s.run(ctx, j, j.generation) }
+	phoneExchange(t, s, owner, trackTick, func(work PhoneWork) PhoneResult {
+		if !work.Detail || work.Site != model.Surugaya {
+			t.Fatal("incorrect detail job")
+		}
+		return PhoneResult{PhoneSearchPage: market.PhoneSearchPage{PageURL: work.URL}, Detail: &market.PhoneDetail{Name: "figure", Price: "￥5,000"}}
+	})
+	cursor = expectAlerts(t, s.db, owner, cursor, 1)
+	s = restore()
+	j = s.findJob(jobKey{model.Surveillance, track.ID})
+	trackTick()
+	w, err := s.db.Watcher(ctx, track.Site, track.ID)
+	var snap model.Snapshot
+	if err != nil || w.Snapshot == nil || json.Unmarshal([]byte(*w.Snapshot), &snap) != nil || snap.Price != "¥5000" || snap.ReadError == "" || snap.Status != model.ListingOnSale {
+		t.Fatal("offline tick damaged a price or availability")
+	}
+	expectAlerts(t, s.db, owner, cursor, 0)
+	hosted := config.Collector{Backend: config.CollectorSelfHosted, PageURL: testCollectorServer(t, "page").URL,
+		YahooFleamarketURL: testCollectorServer(t, "yahooFleamarket").URL, XianyuURL: testCollectorServer(t, "xianyu").URL}
+	s.scheduled.container = market.New(hosted, config.Yahoo{})
+	checkSwitchAwayFromPhone(t, s, owner)
+	hosted.Backend = config.CollectorFC
+	hosted.AccessKeyID, hosted.AccessKeySecret = "fixture", "fixture"
+	s.scheduled.fc = market.New(hosted, config.Yahoo{})
+	if err := s.SwitchCollector(ctx, owner, config.CollectorFC); err != nil || s.dispatch(owner) != s.scheduled.fc {
+		t.Fatalf("FC switch: %v", err)
+	}
+}
+
+func checkSwitchAwayFromPhone(t *testing.T, s *Service, owner string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first := startPhonePoll(t, ctx, s, owner)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.dispatch(owner).Search(ctx, model.Mercari, model.Condition{Keyword: "fixture"})
+		done <- err
+	}()
+	work := <-first
+	if work.RunID == "" {
+		t.Fatal("phone did not receive the in-flight search")
+	}
+	waiting := startPhonePoll(t, ctx, s, owner)
+	if err := s.SwitchCollector(ctx, owner, config.CollectorSelfHosted); err != nil || s.dispatch(owner) != s.scheduled.container {
+		t.Fatalf("container switch: %v", err)
+	}
+	if next := <-waiting; next.Enabled || ctx.Err() != nil || s.ScheduledCollector(owner).PhoneOnline {
+		t.Fatal("a waiting phone was not disconnected on switch")
+	}
+	if err := <-done; !errors.Is(err, market.PhoneOffline) {
+		t.Fatalf("in-flight search on switch: %v", err)
+	}
+	if err := s.PhoneResult(owner, PhoneResult{RunID: work.RunID}); !errors.Is(err, problem.TaskNotFound) {
+		t.Fatal("accepted phone result after switch")
 	}
 }

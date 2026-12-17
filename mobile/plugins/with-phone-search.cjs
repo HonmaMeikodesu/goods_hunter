@@ -1,4 +1,4 @@
-const { withAndroidManifest, withMainApplication, withDangerousMod } = require('expo/config-plugins');
+const { withAppBuildGradle, withGradleProperties, withAndroidManifest, withMainApplication, withDangerousMod } = require('expo/config-plugins');
 const { copyFile, mkdir } = require('node:fs/promises');
 const path = require('node:path');
 
@@ -19,6 +19,11 @@ module.exports = config => {
       'android:name': '.PhoneSearchService', 'android:exported': 'false',
       'android:foregroundServiceType': 'dataSync', 'android:stopWithTask': 'true',
     } });
+    app.service = app.service.filter(item => item.$['android:name'] !== '.ScheduledSearchService');
+    app.service.push({ $: {
+      'android:name': '.ScheduledSearchService', 'android:exported': 'false',
+      'android:foregroundServiceType': 'dataSync',
+    } });
     app.activity ??= [];
     const theme = '@style/GoodsHunterPhoneSearchTheme';
     for (const name of ['.PhoneSearchActivity', '.PhoneSearchCheckActivity']) {
@@ -38,6 +43,18 @@ module.exports = config => {
     }
     return mod;
   });
+  config = withGradleProperties(config, mod => {
+    mod.modResults = mod.modResults.filter(p => p.key !== 'expo.useLegacyPackaging');
+    mod.modResults.push({ type: 'property', key: 'expo.useLegacyPackaging', value: 'true' });
+    return mod;
+  });
+  config = withAppBuildGradle(config, mod => {
+    if (!mod.modResults.contents.includes('androidx.webkit:webkit:')) {
+      mod.modResults.contents += '\ndependencies { implementation("androidx.webkit:webkit:1.14.0") }\n' +
+        'android.packagingOptions.jniLibs.keepDebugSymbols += ["**/libghxray.so"]\n';
+    }
+    return mod;
+  });
   return withDangerousMod(config, ['android', async mod => {
     const source = path.join(__dirname, 'phone-search');
     const main = path.join(mod.modRequest.platformProjectRoot, 'app/src/main');
@@ -45,10 +62,14 @@ module.exports = config => {
     const assets = path.join(main, 'assets');
     await mkdir(destination, { recursive: true });
     await mkdir(assets, { recursive: true });
-    for (const name of ['PhoneSearch.kt', 'PhoneSearchCheck.kt', 'PhoneSearchBatch.kt']) {
+    for (const name of ['PhoneSearch.kt', 'PhoneSearchCheck.kt', 'PhoneSearchBatch.kt',
+      'ScheduledSearch.kt', 'ProxySubscription.kt', 'MarketProxy.kt']) {
       await copyFile(path.join(source, name), path.join(destination, name));
     }
-    await copyFile(path.join(source, 'search-results.js'), path.join(assets, 'search-results.js'));
+    for (const name of ['search-results.js', 'detail-result.js']) {
+      await copyFile(path.join(source, name), path.join(assets, name));
+    }
+    await require('./phone-search/xray.cjs')(main);
     return mod;
   }]);
 };

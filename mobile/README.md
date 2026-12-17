@@ -26,13 +26,31 @@
 
 其他内置搜索页默认在商品结果出现后应用宽屏布局。顶部的「宽屏」或「手机版」可在当前页面切换，并按站点记住。登录和验证沿用 WebView 的原生浏览器标识。
 
+## 定时采集
+
+在「设置 → 定时采集」选择阿里云 FC、服务端容器或手机。选择按账号保存，覆盖全部定时搜索和单品追踪。服务端按原时间表和冻结时段调度，下一次执行使用所选端。手动「搜索最新商品」和站点重试仍走服务端配置的默认后端，「用手机搜索」始终使用本机。
+
+选手机后，Android 前台服务通过长轮询接收任务。手机搜索沿用原有单页提取、网页会话和登录检查。追踪读取 Mercari、日拍、骏河屋、Mandarake 的商品详情，服务端核对商品编号，按上次有效记录判断变价、售出和补货。出现登录或验证提示时，到「用手机搜索」打开对应站点处理。
+
+手机离线、未及时返回或无法确认页面时，本次采集无效，不补跑，也不切回其他端。离线搜索计入失败统计，单品追踪保留上次有效读数。只有手机正在接收任务时，设置页才会显示在线。同一账号有多台开启采集的手机时，任一在线设备都可能收到任务。
+
+系统强行停止应用或限制后台运行后，重新打开 App 可恢复采集。面向 Android 15 及以上版本的应用使用 `dataSync` 前台服务，在后台受[累计运行时限](https://developer.android.com/develop/background-work/services/fgs/timeout)约束。手机不适合无人值守全天在线的场景。
+
+## 手机代理
+
+在「设置 → 手机代理」粘贴可信的 HTTPS 订阅地址，点击「导入」，再点「当前节点」选择节点，开启代理并「测试连接」。测试通过所选节点连接 Mercari，显示 HTTPS 握手和请求耗时。订阅由本机直接下载，不经谷子猎手服务器。「更新订阅」重新下载，下载或解析失败会保留已有配置。链接和节点凭据使用 Android Keystore 加密保存在本机，退出账号不会删除设备代理设置，换机前可点「移除订阅」。
+
+目前仅支持 v2rayN 格式的订阅链接，不支持 Clash 或 Shadowsocks 格式。订阅内容可以是 Base64 编码的 UTF-8 分享链接列表，也可直接返回逐行排列的链接。支持 VLESS/TCP、VLESS Reality + Vision、VMess TCP（包括 Base64 JSON）和 Trojan TLS。无法识别的条目会跳过。普通 VLESS/TCP 不提供外层 TLS，优先选用 Reality 节点。
+
+App 内置浏览器的日本站点、相关登录和资源域名通过本机 Xray 代理。闲鱼、应用接口、系统浏览器和其他应用不经过这条代理。已配置的代理启动失败时会报告错误，不会自动重试直连。需要支持代理规则和反向绕过列表的 Android System WebView。
+
 ## 容器浏览器
 
 已配置远程浏览器的帐号可在 Android App 的「设置 → 容器浏览器」操作自己的 Chromium。点 noVNC 侧栏键盘按钮输入网址或登录信息，在浏览器内完成站点要求的人工验证。关闭操作窗口后，可再次打开同一个容器浏览器。部署方法见[容器浏览器](../ops/remote-browser/README.md)。
 
 ## 实时推送
 
-服务端按订阅计划持续采集，无需保持 App 打开。App 直连谷子猎手服务器，实时更新「最新发现」，并保留离线期间采集到的新品、变价和售出记录。
+选用 FC 或容器时，服务端按订阅计划持续采集，无需保持 App 打开。App 直连谷子猎手服务器，实时更新「最新发现」，并保留离线期间采集到的新品、变价和售出记录。
 
 在「设置」开启「系统通知」并允许通知，安卓前台服务就会在后台接收商品动态，并显示「正在后台接收商品动态」的常驻通知。点按商品通知进入「发现」。如果系统允许，手机重启解锁后会自动恢复接收。低电量或深度休眠时，通知可能延到网络恢复后送达。
 
@@ -63,6 +81,8 @@ npm run android
 在「设置 → 应用更新」点「检查更新」。发现新 APK 后点「在 App 内下载」，下载完成点「安装新版本」，由安卓确认覆盖安装。覆盖安装保留本机数据。首次安装的网页入口为自建服务的 `/api/mobile/updates/download`。
 
 App 登录后每小时至多自动检查一次。发布者可在私有构建环境设置 `GOODS_HUNTER_UPDATES_ORIGIN` 启用签名热更新。登录地址与该 HTTPS 来源一致时，App 检查该来源的热更新。涉及原生依赖、权限或桌面图标的改动要发布新版 APK。
+
+本版涉及原生代码，需重新构建 ARM64 APK。Expo 预构建使用 `curl` 和 `unzip` 获取并校验 [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) 的 Android ARM64 发行包。离线构建可设置 `GOODS_HUNTER_XRAY_ZIP` 为该版本 `Xray-android-arm64-v8a.zip` 的绝对路径。校验失败会停止构建。APK 内的 `assets/xray-LICENSE` 保留上游许可。
 
 复用已有的 JDK、Android SDK 和 Gradle 缓存，在临时构建目录安装依赖。使用 `node node_modules/expo-updates/bin/cli.js runtimeversion:resolve --platform android --workflow managed` 取得指纹。设置 `GOODS_HUNTER_RUNTIME_VERSION` 为该指纹后执行 `npx expo prebuild --platform android --no-install`，将同一份 `mobile/.local/internal.keystore` 复制为 `android/app/debug.keystore`，然后在生成的 `android/` 中执行 `./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a`。
 

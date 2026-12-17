@@ -40,7 +40,7 @@ func (c *Client) fleamarketSearch(ctx context.Context, condition model.Condition
 			OnSaleOnly bool   `json:"onSaleOnly"`
 		}{condition.Keyword, page, true}
 		var response fleaResponse
-		if err := c.invoke(ctx, c.fc.YahooFleamarketURL, request, &response); err != nil {
+		if err := c.invoke(ctx, c.endpoints.YahooFleamarketURL, request, &response); err != nil {
 			return nil, err
 		}
 		if !response.Success || response.Source != "yahooFleamarket" || response.Keyword != condition.Keyword ||
@@ -89,7 +89,7 @@ var xianyuID = regexp.MustCompile(`^[0-9]{1,30}$`)
 
 func (c *Client) xianyuSearch(ctx context.Context, condition model.Condition) ([]model.Item, error) {
 	var response xianyuResponse
-	if err := c.invoke(ctx, c.fc.XianyuURL, map[string]string{"keyword": condition.Keyword}, &response); err != nil {
+	if err := c.invoke(ctx, c.endpoints.XianyuURL, map[string]string{"keyword": condition.Keyword}, &response); err != nil {
 		return nil, err
 	}
 	if !response.Success || response.Source != "xianyu" || response.Keyword != condition.Keyword ||
