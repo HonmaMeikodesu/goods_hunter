@@ -1,0 +1,8 @@
+FROM goods-hunter-remote-browser:local
+COPY start.sh /usr/local/bin/goods-hunter-remote-browser
+COPY node /usr/local/bin/node
+COPY node_modules/playwright-core /opt/collector/node_modules/playwright-core
+COPY profile.mjs search-results.js /opt/collector/
+ENV COLLECT_IN_BROWSER=1
+EXPOSE 6090
+RUN node -e "require('/opt/collector/node_modules/playwright-core')"

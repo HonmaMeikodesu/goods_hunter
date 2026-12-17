@@ -162,6 +162,14 @@ func (s *server) registerRemoteBrowserRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) openRemoteBrowser(r *http.Request, owner string) (any, error) {
+	if site := r.URL.Query().Get("repair"); site != "" {
+		if !s.browsers.has(owner) {
+			return nil, problem.RemoteBrowserUnavailable
+		}
+		if err := s.hunters.OpenRepair(r.Context(), owner, site); err != nil {
+			return nil, err
+		}
+	}
 	ticket, err := s.browsers.issue(owner, mobileToken(r))
 	return map[string]string{"ticket": ticket}, err
 }

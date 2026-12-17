@@ -163,6 +163,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [searchDiagnostic, setSearchDiagnostic] = useState<SearchDiagnostic>();
   const [phoneSelection, setPhoneSelection] = useState<PhoneSearchGroup[] | null>(null);
+  const [repairSite, setRepairSite] = useState<Site | null>(null);
   const [remoteBrowserTicket, setRemoteBrowserTicket] = useState<string | null>(null);
   const [receipt, setReceipt] = useState(session.phoneSearchReceipt);
   const [receiptSaveFailed, setReceiptSaveFailed] = useState(false);
@@ -200,10 +201,19 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
   }, [goBack]);
 
   useEffect(() => {
-    const listener = Linking.addEventListener('url', ({ url }) => {
+    let active = true;
+    function handle(url: string | null | undefined) {
+      if (!active || !url) return;
       if (url === 'goods-hunter://discoveries') selectTab('discoveries');
-    });
-    return () => listener.remove();
+      const site = (Object.keys(sites) as Site[]).find(key => url === 'goods-hunter://collector/' + key.toLowerCase());
+      if (site) {
+        selectTab('settings');
+        setRepairSite(site);
+      }
+    }
+    const listener = Linking.addEventListener('url', event => handle(event.url));
+    void Linking.getInitialURL().then(handle).catch(() => {});
+    return () => { active = false; listener.remove(); };
   }, [selectTab]);
 
   useEffect(() => {
@@ -406,13 +416,25 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
     setWorking(false);
   }
 
-  async function openRemoteBrowser() {
+  useEffect(() => {
+    if (!repairSite || !state || working) return;
+    setRepairSite(null);
+    if (state.collector?.backend !== 'self-hosted') return;
+    if (state.remoteBrowser && state.profileCollector) void openRemoteBrowser(repairSite);
+    else {
+      setDetail({ page: 'collector' });
+      Alert.alert(sites[repairSite] + ' · 容器采集受阻',
+        '此账号尚未接入可续登的采集浏览器。请在采集机处理，或在定时采集中切换到手机。');
+    }
+  }, [repairSite, state, working]);
+
+  async function openRemoteBrowser(repair?: Site) {
     if (busy.current || !state?.remoteBrowser) return;
     busy.current = true;
     setWorking(true);
     setError('');
     try {
-      const { ticket } = await request<{ ticket?: unknown }>(session, 'remote-browser', {});
+      const { ticket } = await request<{ ticket?: unknown }>(session, repair ? 'remote-browser?repair=' + repair : 'remote-browser', {});
       if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
         throw new Error('服务端未返回有效的远程操作凭证。');
       }
@@ -565,7 +587,7 @@ function Dashboard({ session, onExit }: { session: Session; onExit: (message?: s
           <View style={styles.settingRow}>
             <View style={styles.grow}>
               <Text style={styles.siteName}>系统通知</Text>
-              <Text style={styles.subtle}>接收新商品和追踪变动提醒。</Text>
+              <Text style={styles.subtle}>接收商品动态、采集验证和重新登录提醒。</Text>
             </View>
             <SettingsToggle label="系统通知" value={notificationsEnabled}
               onValueChange={() => void toggleNotifications()} disabled={notificationBusy} />
@@ -687,7 +709,7 @@ function ProxyPanel() {
       <View style={styles.settingRow}>
         <View style={styles.grow}>
           <Text style={styles.siteName}>启用手机代理</Text>
-          <Text style={styles.subtle}>海外搜索、登录、商品图片、详情和追踪均走代理。开启后海外链接在应用内打开。闲鱼和谷子猎手服务直连。</Text>
+          <Text style={styles.subtle}>商品链接始终在应用内打开。开启代理后，海外搜索、登录、商品图片、详情和追踪均走代理。闲鱼和谷子猎手服务直连。</Text>
         </View>
         <SettingsToggle label="启用手机代理" value={!!config?.enabled} disabled={busy || !selected}
           onValueChange={value => void edit('enable', String(value))} />
@@ -1034,7 +1056,10 @@ function siteProgress({ running, succeeded, failed, total }: SiteStatus) {
 
 function openListing(url: string, onError: (cause: unknown) => void) {
   void (async () => {
-    if (phoneAgent && await phoneAgent.openListing(url)) return;
+    if (Platform.OS === 'android') {
+      if (!await phoneAgent?.openListing(url)) throw new Error('无法打开内置网页');
+      return;
+    }
     await Linking.openURL(url);
   })().catch(() => onError(new Error('无法打开网页，请检查链接和手机代理。')));
 }
@@ -1072,7 +1097,7 @@ function ProductRow({ item, onError, onTrack, actionsOpen, canDelete, onActionsC
   const actionSpace = Math.max(space[64] + space[8], typography.labelMedium.fontSize * 2 * fontScale + space[32]);
   return <SwipeDelete open={actionsOpen} disabled={!canDelete} label={`删除 ${item.name}`}
     onOpenChange={onActionsChange} onDelete={onDelete}>
-    <View style={styles.productCard}>
+    <View>
       <ThemePressable style={styles.product} disabled={!canOpen && !actionsOpen}
         accessibilityRole="link"
         accessibilityActions={canDelete ? [{ name: 'delete', label: '删除这条动态' }] : undefined}
@@ -1173,10 +1198,6 @@ function createStyles(colors: CornflowerColors) {
     discoveryTitle: { flexDirection: 'row', alignItems: 'center', gap: space[8] },
     countPill: { ...typography.labelMedium, paddingHorizontal: space[8], paddingVertical: space[4], minWidth: space[24],
       borderRadius: corner.full, textAlign: 'center', color: colors.onPrimaryContainer, backgroundColor: colors.primaryContainer },
-    productCard: {
-      backgroundColor: colors.surfaceContainerLowest, borderRadius: corner.medium, borderWidth: 1,
-      borderColor: colors.outlineVariant, overflow: 'hidden',
-    },
     product: { flexDirection: 'row', gap: space[12], alignItems: 'center', padding: space[12] },
     productCopy: { gap: space[4] },
     productMeta: { minHeight: space[40], justifyContent: 'center' },

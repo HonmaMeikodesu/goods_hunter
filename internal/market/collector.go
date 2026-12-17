@@ -17,6 +17,7 @@ import (
 )
 
 type Client struct {
+	profile   string
 	endpoints config.Collector
 	yahoo     config.Yahoo
 	http      *http.Client
@@ -61,6 +62,10 @@ type htmlResponse struct {
 
 func (c *Client) render(ctx context.Context, request htmlRequest) (htmlResponse, error) {
 	var response htmlResponse
+	if c.profile != "" {
+		request.Cookies = nil
+		request.Evaluate = ""
+	}
 	err := c.invoke(ctx, c.endpoints.PageURL, request, &response)
 	return response, err
 }
@@ -141,6 +146,9 @@ func (c *Client) request(ctx context.Context, method string, target *url.URL, pa
 
 // Check verifies that each endpoint reaches the expected HTTP handler.
 func (c *Client) Check(ctx context.Context) error {
+	if c.profile != "" {
+		return c.checkHealth(ctx, c.profile, "profile")
+	}
 	for _, endpoint := range []struct{ url, source string }{
 		{c.endpoints.PageURL, "page"},
 		{c.endpoints.YahooFleamarketURL, "yahooFleamarket"},

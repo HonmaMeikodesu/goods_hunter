@@ -68,7 +68,7 @@ module.exports = config => {
     await mkdir(destination, { recursive: true });
     await mkdir(assets, { recursive: true });
     for (const name of ['PhoneSearch.kt', 'PhoneSearchCheck.kt', 'PhoneSearchBatch.kt',
-      'ScheduledSearch.kt', 'ProxySubscription.kt', 'MarketProxy.kt']) {
+      'ScheduledSearch.kt', 'CollectionAlerts.kt', 'ProxySubscription.kt', 'MarketProxy.kt']) {
       await copyFile(path.join(source, name), path.join(destination, name));
     }
     for (const name of ['search-results.js', 'detail-result.js']) {

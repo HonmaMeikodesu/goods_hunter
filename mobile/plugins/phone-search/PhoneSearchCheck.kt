@@ -142,6 +142,7 @@ class PhoneSearchCheckActivity : Activity() {
       extract = run != null, accountResult = { yahooAccountStatus = it }) { status, capture ->
       if (isFinishing || isDestroyed) return@PageCheck
       current = null
+      if (status == "ready") CollectionAlerts.resolved(this, site, url)
       if (run == null) {
         checks.add(status)
       } else if (capture == null) {

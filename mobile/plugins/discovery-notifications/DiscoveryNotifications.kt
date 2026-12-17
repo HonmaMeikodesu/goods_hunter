@@ -146,6 +146,22 @@ internal class PrivateJsonFile(private val name: String, private val alias: Stri
   }
 }
 
+internal fun reportPhoneBlock(context: Context, origin: String, token: String, site: PhoneSite, work: JSONObject, reason: String) {
+  if (reason == "login" || reason == "verification") {
+    DiscoverySessionStore.withSession(context, DiscoverySession(origin, token)) {
+      CollectionAlerts.blocked(context, site, work, reason)
+    }
+  }
+}
+
+internal fun reportExpiredLogin(context: Context, origin: String, token: String) {
+  val current = DiscoverySession(origin, token)
+  DiscoverySessionStore.withSession(context, current) {
+    DiscoverySessionStore.clear(context, current)
+    CollectionAlerts.expired(context)
+  }
+}
+
 private object DiscoverySessionStore {
   private val storage = PrivateJsonFile("discovery-session", "goodsHunter.discoveryNotifications")
 
@@ -159,7 +175,15 @@ private object DiscoverySessionStore {
   }
 
   @Synchronized fun enable(context: Context, session: DiscoverySession) {
-    if (read(context)?.matches(session) != true) write(context, session)
+    CollectionAlerts.signedIn(context)
+    if (read(context)?.matches(session) != true) {
+      CollectionAlerts.clear(context)
+      write(context, session)
+    }
+  }
+
+  @Synchronized fun withSession(context: Context, session: DiscoverySession, action: () -> Unit) {
+    if (read(context)?.matches(session) == true) action()
   }
 
   @Synchronized fun advance(context: Context, session: DiscoverySession, cursor: String, notify: () -> Unit): Boolean {
@@ -173,7 +197,10 @@ private object DiscoverySessionStore {
   }
 
   @Synchronized fun clear(context: Context, session: DiscoverySession? = null) {
-    if (session == null || read(context)?.matches(session) == true) storage.delete(context)
+    if (session == null || read(context)?.matches(session) == true) {
+      storage.delete(context)
+      CollectionAlerts.clear(context)
+    }
   }
 }
 
@@ -182,7 +209,8 @@ private fun manager(context: Context) = checkNotNull(context.getSystemService(No
 private fun canNotify(context: Context): Boolean {
   val manager = manager(context)
   return manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 26 ||
-    manager.getNotificationChannel(ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE)
+    manager.getNotificationChannel(ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE ||
+    manager.getNotificationChannel(COLLECTION_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE)
 }
 
 private fun serviceIntent(context: Context) = Intent(context, DiscoveryNotificationService::class.java)
@@ -218,6 +246,7 @@ class DiscoveryNotificationService : Service() {
       manager(this).createNotificationChannels(listOf(
         NotificationChannel(SERVICE_CHANNEL, "后台接收", NotificationManager.IMPORTANCE_LOW),
         NotificationChannel(ALERT_CHANNEL, "商品动态", NotificationManager.IMPORTANCE_HIGH),
+        NotificationChannel(COLLECTION_CHANNEL, "采集与登录提醒", NotificationManager.IMPORTANCE_HIGH),
       ))
     }
     val status = notification(SERVICE_CHANNEL, "谷子猎手", "正在后台接收商品动态").setOngoing(true).build()
@@ -284,7 +313,7 @@ class DiscoveryNotificationService : Service() {
     notifications.notify(group, PRODUCT_NOTIFICATION, summary.build())
   }
 
-  private data class Update(val cursor: String, val total: Int, val alerts: List<DiscoveryAlert>)
+  private data class Update(val cursor: String, val total: Int, val alerts: List<DiscoveryAlert>, val issues: JSONObject?)
   private class ExpiredSession : IOException()
 
   private inner class DiscoveryReceiver(val session: DiscoverySession) : Runnable {
@@ -314,6 +343,7 @@ class DiscoveryNotificationService : Service() {
             stopService()
             return
           }
+          DiscoverySessionStore.withSession(context, session) { CollectionAlerts.sync(context, update.issues) }
           if (update.cursor != cursor) {
             val saved = DiscoverySessionStore.advance(context, session, update.cursor) {
               if (cursor != null && update.alerts.isNotEmpty()) postAlerts(update)
@@ -323,7 +353,7 @@ class DiscoveryNotificationService : Service() {
           cursor = update.cursor
           delay = 1_000L
         } catch (_: ExpiredSession) {
-          if (!stopped) DiscoverySessionStore.clear(context, session)
+          if (!stopped) reportExpiredLogin(context, session.origin, session.token)
           stopService()
           return
         } catch (_: Exception) {
@@ -355,7 +385,7 @@ class DiscoveryNotificationService : Service() {
         val data = reply.getJSONObject("data")
         val next = data.getString("cursor")
         check(next.matches(Regex("[0-9]{1,20}")))
-        return Update(next, data.getInt("alerts"), discoveryAlerts(data))
+        return Update(next, data.getInt("alerts"), discoveryAlerts(data), data.optJSONObject("collectionIssues"))
       } finally {
         request.disconnect()
         connection = null

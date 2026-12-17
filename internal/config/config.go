@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,10 +29,11 @@ type Config struct {
 }
 
 type Mobile struct {
-	Origin         string
-	Code           string
-	UpdatesDir     string
-	RemoteBrowsers map[string]string
+	Origin            string
+	Code              string
+	UpdatesDir        string
+	RemoteBrowsers    map[string]string
+	ProfileCollectors map[string]string
 }
 
 type Email struct {
@@ -116,6 +118,12 @@ func Load() (Config, error) {
 	if err := readConfig(filepath.Join(dir, "remote-browsers.json"), &cfg.Mobile.RemoteBrowsers); err != nil {
 		return Config{}, err
 	}
+	if err := readConfig(filepath.Join(dir, "profile-collectors.json"), &cfg.Mobile.ProfileCollectors); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Mobile.validateProfiles(); err != nil {
+		return Config{}, err
+	}
 	if cfg.Mobile.Origin != "" {
 		origin, err := url.Parse(cfg.Mobile.Origin)
 		if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
@@ -151,6 +159,27 @@ func readConfig(path string, dest any) error {
 	}
 	if json.Unmarshal(data, dest) != nil {
 		return fmt.Errorf("invalid JSON in %s", filepath.Base(path))
+	}
+	return nil
+}
+
+func (m Mobile) validateProfiles() error {
+	used := map[netip.AddrPort]bool{}
+	for _, address := range m.RemoteBrowsers {
+		if a, err := netip.ParseAddrPort(address); err == nil {
+			used[netip.AddrPortFrom(a.Addr().Unmap(), a.Port())] = true
+		}
+	}
+	for owner, address := range m.ProfileCollectors {
+		a, err := netip.ParseAddrPort(address)
+		if err != nil || !a.Addr().Unmap().IsLoopback() || a.Addr().Zone() != "" || a.Port() == 0 || m.RemoteBrowsers[owner] == "" {
+			return errors.New("profile-collectors.json requires a remote browser account and a numeric loopback address with port")
+		}
+		key := netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+		if used[key] {
+			return errors.New("profile collector endpoints must be unique and separate from viewer ports")
+		}
+		used[key] = true
 	}
 	return nil
 }

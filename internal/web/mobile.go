@@ -16,6 +16,7 @@ import (
 	"github.com/HonmaMeikodesu/goods_hunter/internal/market"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/model"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/problem"
+	"github.com/HonmaMeikodesu/goods_hunter/internal/store"
 )
 
 func (s *server) registerMobileRoutes(mux *http.ServeMux) {
@@ -122,9 +123,10 @@ func (s *server) withMobileLogin(handler authedHandler) http.HandlerFunc {
 
 type mobileState struct {
 	hunter.ActiveState
-	Collector     hunter.CollectorState `json:"collector"`
-	Active        bool                  `json:"active"` // Older clients use this flag to enable manual searches.
-	RemoteBrowser bool                  `json:"remoteBrowser,omitempty"`
+	Collector        hunter.CollectorState `json:"collector"`
+	Active           bool                  `json:"active"` // Older clients use this flag to enable manual searches.
+	ProfileCollector bool                  `json:"profileCollector,omitempty"`
+	RemoteBrowser    bool                  `json:"remoteBrowser,omitempty"`
 }
 
 func (s *server) mobileState(r *http.Request, owner string) (any, error) {
@@ -140,7 +142,14 @@ func (s *server) mobileDiscoveries(r *http.Request, owner string) (any, error) {
 		}
 		after = &cursor
 	}
-	return s.hunters.WaitForDiscoveries(r.Context(), owner, after)
+	update, err := s.hunters.WaitForDiscoveries(r.Context(), owner, after)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		store.DiscoveryUpdate
+		CollectionIssues map[string]string `json:"collectionIssues"`
+	}{update, s.hunters.CollectionIssues(owner)}, nil
 }
 
 type mobileSearchTask struct {
@@ -240,7 +249,7 @@ func (s *server) mobileScan(r *http.Request, owner string) (any, error) {
 }
 
 func (s *server) scanResponse(owner string, state hunter.ActiveState) mobileState {
-	return mobileState{ActiveState: state, Collector: s.hunters.ScheduledCollector(owner), Active: true, RemoteBrowser: s.browsers.has(owner)}
+	return mobileState{ActiveState: state, Collector: s.hunters.ScheduledCollector(owner), Active: true, RemoteBrowser: s.browsers.has(owner), ProfileCollector: s.mobile.ProfileCollectors[owner] != ""}
 }
 
 func (s *server) mobileCollector(r *http.Request, owner string) (any, error) {

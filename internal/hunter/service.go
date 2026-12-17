@@ -36,6 +36,7 @@ type Service struct {
 	db               *store.Store
 	cache            *redis.Client
 	collector        Collector
+	profiles         map[string]*market.Client
 	scheduled        scheduledCollectors
 	sender           notify.Sender
 	logger           *slog.Logger
@@ -66,8 +67,13 @@ type job struct {
 }
 
 func New(ctx context.Context, cfg config.Config, db *store.Store, cache *redis.Client, collector Collector, sender notify.Sender, logger *slog.Logger) *Service {
+	profiles := make(map[string]*market.Client)
+	for owner, address := range cfg.Mobile.ProfileCollectors {
+		profiles[owner] = market.NewProfile(address)
+	}
 	return &Service{
-		ctx: ctx, cfg: cfg, db: db, cache: cache, collector: collector, sender: sender, logger: logger,
+		profiles: profiles,
+		ctx:      ctx, cfg: cfg, db: db, cache: cache, collector: collector, sender: sender, logger: logger,
 		scheduled: newScheduledCollectors(),
 		cron:      cron.New(cron.WithLocation(cfg.Location)),
 		jobs:      make(map[jobKey]*job), queue: make(chan struct{}, 1),
@@ -201,6 +207,7 @@ func (s *Service) remove(ctx context.Context, j *job, owner string) error {
 		return err
 	}
 	s.forget(j)
+	s.recordIssue(owner, j.key, "", "", nil)
 	return nil
 }
 
@@ -319,7 +326,7 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	if !manual && frozen(w, time.Now().In(s.cfg.Location)) {
 		return nil
 	}
-	var collector taskCollector = s.collector
+	var collector taskCollector = s.container(w.Owner)
 	if !manual {
 		collector = s.dispatch(w.Owner)
 	}
@@ -336,6 +343,13 @@ func (s *Service) runWatcher(ctx context.Context, j *job, generation uint64, man
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if _, phone := collector.(phoneCollector); !phone {
+		j.mu.Lock()
+		if !j.deleted && generation == j.generation {
+			s.recordIssue(w.Owner, j.key, w.Site, market.SearchURL(w.Site, condition), err)
+		}
+		j.mu.Unlock()
 	}
 	outcome := market.FailureOf(err)
 	if recordErr := s.db.RecordScan(ctx, w, string(outcome), time.Now()); recordErr != nil {
@@ -373,6 +387,13 @@ func (s *Service) surveil(ctx context.Context, j *job, generation uint64, w mode
 		return
 	}
 	next, fetchErr := collector.Snapshot(ctx, condition)
+	if _, phone := collector.(phoneCollector); !phone && ctx.Err() == nil {
+		j.mu.Lock()
+		if !j.deleted && generation == j.generation {
+			s.recordIssue(w.Owner, j.key, market.DetailMarket(condition.DetailSite), market.DetailURL(condition.DetailSite, condition.GoodID), fetchErr)
+		}
+		j.mu.Unlock()
+	}
 	if fetchErr != nil && (!condition.TrackPrice || ctx.Err() != nil) {
 		s.logWatcherError(j, fetchErr)
 		return

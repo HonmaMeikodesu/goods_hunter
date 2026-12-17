@@ -64,18 +64,25 @@ export function SwipeDelete({ open, disabled, label, onOpenChange, onDelete, chi
       settle(offset, state.current.open, state.current.reducedMotion);
     },
   }), [offset]);
-  const actionOpacity = offset.interpolate({ inputRange: [-actionWidth, 0], outputRange: [1, 0], extrapolate: 'clamp' });
+  const reveal = offset.interpolate({ inputRange: [-actionWidth, 0], outputRange: [0, actionWidth / 2], extrapolate: 'clamp' });
 
-  return <View style={styles.card}>
-    <Animated.View style={[styles.action, { opacity: actionOpacity }]}
+  return <View style={[styles.card, { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest }]}>
+    <Animated.View style={[styles.action, { backgroundColor: colors.errorContainer, transform: [{ translateX: reveal }] }]}
       pointerEvents={open ? 'auto' : 'none'} aria-hidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
       <ThemePressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
         disabled={disabled || !open} onPress={onDelete}
-        ink={colors.onErrorContainer} style={[styles.button, { backgroundColor: colors.errorContainer }]}>
+        ink={colors.onErrorContainer} style={styles.button}>
+        <View aria-hidden style={styles.icon}>
+          <View style={[styles.handle, { borderColor: colors.onErrorContainer }]} />
+          <View style={[styles.lid, { backgroundColor: colors.onErrorContainer }]} />
+          <View style={[styles.bin, { borderColor: colors.onErrorContainer }]}>
+            {[0, 1].map(key => <View key={key} style={[styles.line, { backgroundColor: colors.onErrorContainer }]} />)}
+          </View>
+        </View>
         <Text style={[typography.labelLarge, { color: colors.onErrorContainer }]}>删除</Text>
       </ThemePressable>
     </Animated.View>
-    <Animated.View {...gesture.panHandlers} style={[styles.draggable, { transform: [{ translateX: offset }] }]}>
+    <Animated.View {...gesture.panHandlers} style={[styles.draggable, { backgroundColor: colors.surfaceContainerLowest, transform: [{ translateX: offset }] }]}>
       {children}
       {dragging ? <View aria-hidden pointerEvents="none" style={[styles.dragLayer, { backgroundColor: colors.onSurface }]} /> : null}
     </Animated.View>
@@ -83,9 +90,15 @@ export function SwipeDelete({ open, disabled, label, onOpenChange, onDelete, chi
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: corner.medium, marginBottom: space[8], overflow: 'hidden' },
+  card: { borderWidth: 1, borderRadius: corner.medium, marginBottom: space[8], overflow: 'hidden' },
   action: { position: 'absolute', top: 0, right: 0, bottom: 0, width: actionWidth },
-  button: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  button: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space[4] },
+  icon: { width: space[24], height: space[24], alignItems: 'center', justifyContent: 'center' },
+  handle: { width: space[8], height: 3, borderWidth: 2, borderBottomWidth: 0, borderTopLeftRadius: 2, borderTopRightRadius: 2 },
+  lid: { width: space[20], height: 2, borderRadius: corner.full },
+  bin: { width: space[16], height: 15, borderWidth: 2, borderTopWidth: 0, borderBottomLeftRadius: 3, borderBottomRightRadius: 3,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
+  line: { width: 2, height: space[8], borderRadius: corner.full },
   draggable: Platform.OS === 'web' ? { touchAction: 'pan-y' } as ViewStyle : {},
-  dragLayer: { ...StyleSheet.absoluteFill, borderRadius: corner.medium, opacity: cornflowerState.draggedStateLayerOpacity },
+  dragLayer: { ...StyleSheet.absoluteFill, opacity: cornflowerState.draggedStateLayerOpacity },
 });

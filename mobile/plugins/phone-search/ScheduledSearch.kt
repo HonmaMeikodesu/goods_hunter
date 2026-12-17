@@ -40,6 +40,7 @@ class ScheduledSearchService : Service() {
     fun setEnabled(context: Context, server: String, token: String, enabled: Boolean) {
       val intent = Intent(context, ScheduledSearchService::class.java)
       if (!enabled) {
+        CollectionAlerts.clear(context, "phone/")
         if (requested == null) return
         requested = null
         context.stopService(intent)
@@ -122,6 +123,7 @@ class ScheduledSearchService : Service() {
         main.post {
           if (!active(s)) return@post
           if (code == 401) {
+            reportExpiredLogin(this@ScheduledSearchService, s.server, s.token)
             stopSelf()
             return@post
           }
@@ -141,6 +143,7 @@ class ScheduledSearchService : Service() {
         status("连接中断，正在重试")
         main.postDelayed({ poll(s) }, 5000)
       } else if (!work.optBoolean("enabled")) {
+        CollectionAlerts.clear(this, "phone/")
         stopSelf()
       } else {
         if (work.has("runId")) {
@@ -163,7 +166,7 @@ class ScheduledSearchService : Service() {
     val work = entry.data
     val detail = work.optBoolean("detail")
     val url = work.optString("url")
-    val site = PhoneSite.entries.firstOrNull { it.name.replace("_", "").equals(work.optString("site"), true) }
+    val site = phoneSiteNamed(work.optString("site"))
     val address = Uri.parse(url)
     val valid = if (!detail) phoneSite(url) == site else site != null && site.allowedPage(address) &&
       address.host == site.searchHost && when (site) {
@@ -186,6 +189,8 @@ class ScheduledSearchService : Service() {
       fun finish(reason: String, capture: PhoneCapture?) {
         if (!active(s)) return
         check = null
+        if (capture != null) CollectionAlerts.resolved(this, site, url)
+        else reportPhoneBlock(this, s.server, s.token, site, work, reason)
         submit(s, work, reason, capture)
         next(s)
       }

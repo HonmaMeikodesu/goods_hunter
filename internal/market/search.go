@@ -21,6 +21,9 @@ const (
 
 func (c *Client) Search(ctx context.Context, site model.Site, condition model.Condition) ([]model.Item, error) {
 	if site == model.Xianyu {
+		if c.profile != "" {
+			return c.profileXianyu(ctx, condition)
+		}
 		return c.xianyuSearch(ctx, condition)
 	}
 	if site == model.YahooFleamarket {

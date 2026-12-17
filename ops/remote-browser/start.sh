@@ -13,8 +13,12 @@ trap stop_children EXIT
 trap 'exit 0' TERM INT
 
 # Chromium runs as an unprivileged user inside the account's isolated container.
-chromium --no-sandbox --no-first-run --no-default-browser-check --user-data-dir=/profile \
-  --window-position=0,0 --window-size=1024,768 -- "${1:-about:blank}" &
+if [[ ${COLLECT_IN_BROWSER:-0} == 1 ]]; then
+  node /opt/collector/profile.mjs &
+else
+  chromium --no-sandbox --no-first-run --no-default-browser-check --user-data-dir=/profile \
+    --window-position=0,0 --window-size=1024,768 -- "${1:-about:blank}" &
+fi
 children+=("$!")
 x11vnc -display "$DISPLAY" -auth "$XAUTHORITY" -listen 127.0.0.1 -rfbport 5900 \
   -forever -shared -nopw -quiet &

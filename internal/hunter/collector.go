@@ -16,6 +16,7 @@ type scheduledCollectors struct {
 	mu      sync.Mutex
 	saveMu  sync.Mutex
 	choices map[string]config.CollectorBackend
+	issues  map[string]map[jobKey]collectionIssue
 	phones  map[string]*phoneSession
 	runs    map[string]*phoneRun
 }
@@ -60,6 +61,7 @@ type PhoneWork struct {
 func newScheduledCollectors() scheduledCollectors {
 	return scheduledCollectors{
 		choices: make(map[string]config.CollectorBackend),
+		issues:  make(map[string]map[jobKey]collectionIssue),
 		phones:  make(map[string]*phoneSession),
 		runs:    make(map[string]*phoneRun),
 	}
@@ -85,7 +87,7 @@ func (s *Service) SwitchCollector(ctx context.Context, owner string, backend con
 	case config.CollectorSelfHosted:
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if err := s.collector.Check(check); err != nil {
+		if err := s.container(owner).Check(check); err != nil {
 			return problem.ContainerUnavailable
 		}
 	case config.CollectorPhone:
@@ -101,6 +103,10 @@ func (s *Service) SwitchCollector(ctx context.Context, owner string, backend con
 	s.scheduled.mu.Lock()
 	defer s.scheduled.mu.Unlock()
 	s.scheduled.choices[owner] = backend
+	if backend == config.CollectorPhone && len(s.scheduled.issues[owner]) > 0 {
+		delete(s.scheduled.issues, owner)
+		s.signalDiscoveries(owner)
+	}
 	if q := s.scheduled.phones[owner]; q != nil && backend != config.CollectorPhone {
 		close(q.stop)
 		delete(s.scheduled.phones, owner)
@@ -114,6 +120,13 @@ func (s *Service) dispatch(owner string) taskCollector {
 	backend := s.backendLocked(owner)
 	if backend == config.CollectorPhone {
 		return phoneCollector{s, owner}
+	}
+	return s.container(owner)
+}
+
+func (s *Service) container(owner string) Collector {
+	if profile := s.profiles[owner]; profile != nil {
+		return profile
 	}
 	return s.collector
 }

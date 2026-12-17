@@ -26,7 +26,7 @@ export type SiteStatus = {
 
 export type CollectorBackend = 'self-hosted' | 'phone';
 export type CollectorState = { backend: CollectorBackend; phoneOnline: boolean };
-export type ActiveState = { sites: SiteStatus[]; remoteBrowser?: boolean; collector?: CollectorState };
+export type ActiveState = { sites: SiteStatus[]; remoteBrowser?: boolean; profileCollector?: boolean; collector?: CollectorState };
 
 export type SearchTask = {
   id: string;

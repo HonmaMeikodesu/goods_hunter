@@ -4,9 +4,12 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
+import android.widget.FrameLayout
+import android.widget.Toast
 import android.widget.Button
 import android.widget.LinearLayout
 import android.content.Context
@@ -92,10 +95,8 @@ internal object MarketProxy {
       promise.reject("listing", "链接无效")
       return
     }
-    if (directHost(address.host!!, service)) return promise.resolve(false)
     ready(context) { ok ->
       if (!ok) promise.reject("market_proxy", "代理未就绪")
-      else if (port == 0) promise.resolve(false)
       else try {
         context.startActivity(Intent(context, ListingActivity::class.java).setData(address)
           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -278,19 +279,63 @@ internal object MarketProxy {
 // exposing a JavaScript bridge or launching another app on navigation.
 class ListingActivity : Activity() {
   private lateinit var browser: WebView
+  private var check: PageCheck? = null
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
-    val address = intent.data ?: return finish()
+    val target = intent.data ?: return finish()
+    val repair = if (target.scheme == "goods-hunter") {
+      CollectionAlerts.repair(this, target.lastPathSegment.orEmpty()) ?: return finish()
+    } else null
+    val address = if (repair == null) target.toString() else {
+      val url = repair.getString("url")
+      val site = PhoneSite.valueOf(repair.getString("site"))
+      when {
+        site == PhoneSite.YAHOO && repair.getString("reason") == "login" -> yahooSignInURL(url)
+        repair.optBoolean("detail") -> url
+        else -> phoneTaskPage(site, url)
+      }
+    }
     val panel = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       setBackgroundColor(getColor(R.color.goods_hunter_surface))
     }
     ViewCompat.setOnApplyWindowInsetsListener(panel) { view, insets ->
-      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
       view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
       insets
     }
-    panel.addView(Button(this).apply { text = "关闭网页"; setOnClickListener { finish() } })
+    val actions = LinearLayout(this)
+    panel.addView(actions)
+    actions.addView(Button(this).apply { text = "关闭网页"; setOnClickListener { finish() } })
+    val content = FrameLayout(this)
+    if (repair != null) actions.addView(Button(this).apply {
+      text = "完成并复检"
+      setOnClickListener {
+        if (check != null) return@setOnClickListener
+        CookieManager.getInstance().flush()
+        val site = PhoneSite.valueOf(repair.getString("site"))
+        val url = repair.getString("url")
+        val detail = repair.optBoolean("detail")
+        isEnabled = false
+        text = "复检中…"
+        val script = assets.open(if (detail) "detail-result.js" else "search-results.js").bufferedReader().use { it.readText().trim() }
+        check = PageCheck(content, script, site, url, repair.optBoolean(REQUIRE_YAHOO_LOGIN),
+          extract = false, detail = detail) { status, _ ->
+          if (isFinishing || isDestroyed) return@PageCheck
+          check = null
+          isEnabled = true
+          text = "完成并复检"
+          if (status == "ready") {
+            CollectionAlerts.resolved(this@ListingActivity, site, url)
+            Toast.makeText(context, "复检通过，后续定时任务将继续采集", Toast.LENGTH_SHORT).show()
+            finish()
+          } else {
+            Toast.makeText(context, "复检未通过，请确认已完成登录或验证后重试", Toast.LENGTH_LONG).show()
+          }
+        }
+        check?.start()
+      }
+    })
     browser = WebView(this).apply {
       configurePhoneSearchSettings()
       webViewClient = object : WebViewClient() {
@@ -298,20 +343,30 @@ class ListingActivity : Activity() {
           request.url.scheme !in listOf("https", "http") || request.url.userInfo != null
       }
     }
-    panel.addView(browser, LinearLayout.LayoutParams(-1, 0, 1f))
+    content.addView(browser, FrameLayout.LayoutParams(-1, -1))
+    panel.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
     setContentView(panel)
     MarketProxy.ready(this) { ok ->
       if (isDestroyed || isFinishing) return@ready
-      if (ok) browser.loadUrl(address.toString()) else finish()
+      if (ok) browser.loadUrl(address) else {
+        Toast.makeText(this, "代理未就绪，请检查手机代理设置", Toast.LENGTH_LONG).show()
+        finish()
+      }
     }
   }
   @Deprecated("Android back navigation")
   override fun onBackPressed() {
     if (browser.canGoBack()) browser.goBack() else finish()
   }
+  override fun onPause() {
+    super.onPause()
+    if (::browser.isInitialized) CookieManager.getInstance().flush()
+  }
+
   override fun onDestroy() {
+    check?.dispose()
     if (::browser.isInitialized) {
-      (browser.parent as? LinearLayout)?.removeView(browser)
+      (browser.parent as? FrameLayout)?.removeView(browser)
       browser.destroy()
     }
     super.onDestroy()

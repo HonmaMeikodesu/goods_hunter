@@ -61,6 +61,11 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 		if err := collector.Check(ctx); err != nil {
 			return err
 		}
+		for _, address := range cfg.Mobile.ProfileCollectors {
+			if err := market.NewProfile(address).Check(ctx); err != nil {
+				return err
+			}
+		}
 		logger.Info("Self-hosted collector HTTP endpoints checked")
 		if !opts.check {
 			return nil

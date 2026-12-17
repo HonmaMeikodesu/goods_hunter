@@ -159,7 +159,7 @@ private fun yahooSignInPage(url: Uri, continuing: Boolean): Boolean = when {
 private fun yahooAuctionReturn(url: Uri): Boolean =
   isHTTPSHost(url, PhoneSite.YAHOO.searchHost) || isHTTPSHost(url, "page.auctions.yahoo.co.jp")
 
-private fun yahooSignInURL(taskURL: String): String =
+internal fun yahooSignInURL(taskURL: String): String =
   Uri.parse("https://$YAHOO_LOGIN_HOST/config/login").buildUpon()
     .appendQueryParameter(".src", "auc").appendQueryParameter(".intl", "jp")
     .appendQueryParameter(".done", taskURL).build().toString()
