@@ -94,8 +94,9 @@ func TestPhoneDelivery(t *testing.T) {
 	if err := s.SwitchCollector(t.Context(), owner, "other"); !errors.Is(err, problem.InvalidRequest) {
 		t.Fatal("unsupported backend")
 	}
-	if err := s.SwitchCollector(t.Context(), owner, config.CollectorFC); !errors.Is(err, problem.FCUnavailable) {
-		t.Fatal("FC missing config")
+	s.scheduled.choices[owner] = "obsolete"
+	if s.ScheduledCollector(owner).Backend != config.CollectorSelfHosted || s.dispatch(owner) != s.collector {
+		t.Fatal("unknown saved backend must use the container")
 	}
 }
 

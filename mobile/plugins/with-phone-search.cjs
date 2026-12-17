@@ -26,7 +26,7 @@ module.exports = config => {
     } });
     app.activity ??= [];
     const theme = '@style/GoodsHunterPhoneSearchTheme';
-    for (const name of ['.PhoneSearchActivity', '.PhoneSearchCheckActivity']) {
+    for (const name of ['.PhoneSearchActivity', '.PhoneSearchCheckActivity', '.ListingActivity']) {
       const current = app.activity.find(activity => activity.$['android:name'] === name);
       if (current) current.$['android:theme'] = theme;
       else app.activity.push({ $: {
@@ -40,6 +40,11 @@ module.exports = config => {
     if (!mod.modResults.contents.includes('add(PhoneSearchPackage())')) {
       if (mod.modResults.contents.split(marker).length !== 2) throw new Error('Phone search: inspect the changed Android template.');
       mod.modResults.contents = mod.modResults.contents.replace(marker, `${marker}\n          add(PhoneSearchPackage())`);
+    }
+    if (!mod.modResults.contents.includes('MarketProxy.install(this)')) {
+      const startup = 'loadReactNative(this)';
+      if (mod.modResults.contents.split(startup).length !== 2) throw new Error('Check Android startup template.');
+      mod.modResults.contents = mod.modResults.contents.replace(startup, 'MarketProxy.install(this)\n    ' + startup);
     }
     return mod;
   });

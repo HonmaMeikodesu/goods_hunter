@@ -22,14 +22,12 @@ IPV4 = re.compile(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\w|\.[\w.])")
 IPV6 = re.compile(r"(?<![\w:.])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])", re.IGNORECASE)
 ENDPOINT_SETTING = re.compile(
     r"\b(?:GOODS_HUNTER_(?:PUBLIC_URL|SERVER_URL|REDIS_URL|MOBILE_ORIGIN|UPDATES_ORIGIN)|"
-    r"YAHOO_(?:SSH_HOST|BROWSER_PROXY|FLEAMARKET_FC_URL)|XIANYU_FC_URL|ALICLOUD_FC_URL)"
+    r"YAHOO_(?:SSH_HOST|BROWSER_PROXY)|GOODS_HUNTER_COLLECTOR_(?:PAGE|YAHOO_FLEAMARKET|XIANYU)_URL)"
     r"[\"']?\s*[:=]\s*[\"']?(?:[a-z][a-z0-9+.-]*://)?(?:[^/\s\"'`?<>#\\{}]+@)?"
     r"((?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*)(?![a-z0-9.-]|://)",
     re.IGNORECASE,
 )
-FC_HOST = re.compile(r"\b(?:[a-z0-9-]+\.)+(?:fcapp\.run|fc\.aliyuncs\.com)\b", re.IGNORECASE)
-PUBLIC_FC_API = "cn-hangzhou.fc.aliyuncs.com"
-APP_PATH = re.compile(r"^/api/(?:mobile|config/proxy)(?:[/#?]|$)")
+APP_PATH = re.compile(r"^/api/mobile(?:[/#?]|$)")
 APK_GRANT = re.compile(
     r"/api/mobile/updates/apks/[0-9a-f]{64}\?(?:[^\s\"'`<>#]+&(?:amp;)?)?signature=[0-9a-f]{64}\b",
     re.IGNORECASE,
@@ -91,11 +89,9 @@ def violations(line):
         if (password and not re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", password)) or SIGNED_QUERY.search(match["tail"]):
             yield "credential or signed query in URL"
         if APP_PATH.match(match["tail"]) and not example_host(match["host"]):
-            yield "non-example mobile or proxy endpoint host"
+            yield "non-example mobile endpoint host"
     if any(not example_host(host) for host in ENDPOINT_SETTING.findall(line)):
         yield "non-example deployment setting host"
-    if any(host.lower() != PUBLIC_FC_API for host in FC_HOST.findall(line)):
-        yield "literal FC service host"
 
 
 def main():

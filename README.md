@@ -15,6 +15,10 @@ bin/goods-hunter
 
 The service reads existing private JSON files from `src/private/` or `GOODS_HUNTER_CONFIG_DIR` and listens on port 7001 by default. It can use the existing Midway MySQL and Redis data directly. For a fresh installation, create a MySQL database with `utf8mb4` and run `bin/goods-hunter -init-db` before starting the service.
 
+The [self-hosted collectors](ops/collectors/README.md) handle searches and listing checks by default. Run `bin/goods-hunter -check-collectors` to verify the three endpoints.
+
+Before upgrading, run `-init-db` to create `scheduled_collector`. The [Android app](mobile/README.md#定时采集) can override the default for all scheduled searches and listing watches on one account. Offline phone runs are missed without replay or fallback. Manual scans retain their existing behavior.
+
 Run `go test ./...` for offline tests or `./scripts/test-integration.sh` for local MySQL and Redis tests.
 
 See the [Android guide](mobile/README.md#实时推送) for push setup and the [Chinese guide](README.zh-CN.md) for configuration and cutover steps.

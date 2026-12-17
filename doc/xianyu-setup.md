@@ -2,8 +2,7 @@
 
 ## 部署
 
-在 [配套采集仓](https://github.com/HonmaMeikodesu/bypass-cloudflare) 使用 `Dockerfile.xianyu` 构建专用镜像，推送到部署环境的镜像仓库。部署参数以该仓的 `s.xianyu.yaml` 为准。先确认平台访问权限，许可和历史观察见 [接入调研](xianyu-research.md)。
-在 goods hunter 的私有运行环境设置 `XIANYU_FC_URL`，或在私有阿里云配置中设置 `xianyuUrl`。确认现有签名凭据有权调用新函数，并保留其他平台的采集地址。改动接口时对照两仓的请求和响应。
+按[自托管采集](../ops/collectors/README.md)时启动闲鱼容器，通过 `GOODS_HUNTER_COLLECTOR_XIANYU_URL` 覆盖默认地址。改动接口时对照两仓的请求和响应。平台访问规则见[接入调研](xianyu-research.md)。
 
 ## 注册任务
 

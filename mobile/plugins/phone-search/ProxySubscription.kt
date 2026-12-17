@@ -6,10 +6,15 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 
-// These are also the only destinations accepted by the loopback listener.
-internal val marketDomains = listOf("yahoo.co.jp", "yimg.jp", "yahooapis.jp", "yahoo-net.jp",
-  "mercari.com", "mercari.jp", "mercdn.net", "mercari-shops-static.com", "mercari-static.com",
-  "suruga-ya.jp", "suruga-ya.com", "mandarake.co.jp", "challenges.cloudflare.com")
+// Non-market service APIs and domestic marketplace resources stay local.
+internal val directDomains = listOf("goofish.com", "alicdn.com", "taobao.com", "alibaba.com", "alipay.com",
+  "tbcdn.cn", "mmstat.com", "localhost")
+
+internal fun directHost(host: String, service: String?): Boolean {
+  val name = host.lowercase().trimEnd('.')
+  return name == service || name == "127.0.0.1" || name == "10.0.2.2" || name == "[::1]" ||
+    directDomains.any { name == it || name.endsWith(".$it") }
+}
 
 private fun decode(value: String) = URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
 private fun unbase64(value: String) = requireNotNull(value.decodeBase64()).utf8()
@@ -100,9 +105,12 @@ internal fun parseSubscription(body: String): JSONArray {
 internal fun xrayConfig(node: JSONObject, port: Int): JSONObject {
   val inbound = JSONObject().put("protocol", "http").put("listen", "127.0.0.1").put("port", port)
   val deny = JSONObject().put("protocol", "blackhole").put("tag", "deny")
-  val route = JSONObject().put("type", "field").put("outboundTag", "market").put("port", "443")
-    .put("domain", JSONArray(marketDomains.map { "domain:$it" }))
+  val skip = JSONObject().put("type", "field").put("outboundTag", "deny")
+    .put("domain", JSONArray(directDomains.map { "domain:$it" }))
+  // Accept web destinations only. Do not forward raw IPs or local names to the node.
+  val route = JSONObject().put("type", "field").put("outboundTag", "market").put("port", "80,443")
+    .put("domain", JSONArray().put("regexp:^[a-zA-Z0-9._-]+[.][a-zA-Z][a-zA-Z0-9-]*[.]?$"))
   return JSONObject().put("log", JSONObject().put("loglevel", "none")).put("inbounds", JSONArray().put(inbound))
     .put("outbounds", JSONArray().put(deny).put(node.getJSONObject("outbound")))
-    .put("routing", JSONObject().put("rules", JSONArray().put(route)))
+    .put("routing", JSONObject().put("rules", JSONArray().put(skip).put(route)))
 }

@@ -8,10 +8,6 @@ func (f Failure) Error() string { return string(f) }
 
 const (
 	InvalidRequest         Failure = "INVALID_REQUEST"
-	FCConfiguration        Failure = "FC_CONFIGURATION"
-	FCAccessDenied         Failure = "FC_ACCESS_DENIED"
-	FCRequestFailed        Failure = "FC_REQUEST_FAILED"
-	FCTimeout              Failure = "FC_TIMEOUT"
 	CollectorConfiguration Failure = "COLLECTOR_CONFIGURATION"
 	CollectorAccessDenied  Failure = "COLLECTOR_ACCESS_DENIED"
 	CollectorRequestFailed Failure = "COLLECTOR_REQUEST_FAILED"
@@ -41,8 +37,7 @@ const (
 )
 
 var Labels = map[Failure]string{
-	PhoneOffline:    "手机离线或未返回结果",
-	FCConfiguration: "FC 配置缺失", FCAccessDenied: "FC 鉴权失败", FCRequestFailed: "FC 请求失败", FCTimeout: "FC 请求超时",
+	PhoneOffline:   "手机离线或未返回结果",
 	InvalidRequest: "搜索条件或请求无效", CollectorConfiguration: "采集服务地址无效",
 	CollectorAccessDenied: "采集服务拒绝访问", CollectorRequestFailed: "采集服务请求失败", CollectorTimeout: "采集服务请求超时",
 	"INTERNAL_ERROR": "采集器内部错误", FetchFailed: "浏览器抓取失败", FetchTimeout: "浏览器抓取超时",
@@ -74,7 +69,7 @@ func FailureOf(err error) Failure {
 
 func knownFailure(code string) Failure {
 	switch code {
-	case "NEEDS_LOGIN", "FC_NEEDS_LOGIN":
+	case "NEEDS_LOGIN":
 		return LoginRequired
 	}
 	failure := Failure(code)

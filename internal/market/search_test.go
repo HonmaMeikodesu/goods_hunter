@@ -23,7 +23,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 
 func fakeCollector(t *testing.T, serve func(*http.Request) (int, any)) *Client {
 	t.Helper()
-	endpoints := config.Collector{Backend: config.CollectorSelfHosted, PageURL: "http://127.0.0.1:19000/direct",
+	endpoints := config.Collector{PageURL: "http://127.0.0.1:19000/direct",
 		YahooFleamarketURL: "http://127.0.0.1:19001/flea/search", XianyuURL: "http://127.0.0.1:19002/xianyu/search"}
 	c := New(endpoints, config.Yahoo{})
 	if c.http.Transport.(*http.Transport).Proxy != nil {
@@ -31,7 +31,7 @@ func fakeCollector(t *testing.T, serve func(*http.Request) (int, any)) *Client {
 	}
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
-			r.Header.Get("Authorization") != "" || r.Header.Get("X-Acs-Date") != "" {
+			r.Header.Get("Authorization") != "" {
 			t.Fatalf("unexpected collector request %s %s", r.Method, r.URL)
 		}
 		defer r.Body.Close()
@@ -54,39 +54,8 @@ func condition(t *testing.T, site model.Site, schema string) model.Condition {
 	return value
 }
 
-func TestAuthorizationMatchesAliCloudUtility(t *testing.T) {
-	target, err := url.Parse("https://fc.example.net/2016-08-15/proxy/invokes/$LATEST?qualifier=LATEST&x=a%20b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	actual := authorization(target, "2026-08-23T00:00:00.000Z", "test-key", "test-secret")
-	want := "ACS3-HMAC-SHA256 Credential=test-key,SignedHeaders=content-type;x-acs-date,Signature=e526e825fa7f418c98d130e72ce4f4a0e8f3ef8f0e06f0c8083da00518c8bdaf"
-	if actual != want {
-		t.Fatalf("signature = %q, want %q", actual, want)
-	}
-}
-
-func TestFCCollectorSignsRequests(t *testing.T) {
-	const endpoint = "https://fc.example.net/invoke?qualifier=LATEST"
-	c := New(config.Collector{
-		Backend: config.CollectorFC, PageURL: endpoint, AccessKeyID: "fixture-key", AccessKeySecret: "fixture-secret",
-	}, config.Yahoo{})
-	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		date := r.Header.Get("X-Acs-Date")
-		if r.URL.String() != endpoint || r.Method != http.MethodPost || date == "" ||
-			r.Header.Get("Authorization") != authorization(r.URL, date, "fixture-key", "fixture-secret") {
-			t.Fatal("invalid FC request")
-		}
-		defer r.Body.Close()
-		return &http.Response{StatusCode: http.StatusGatewayTimeout, Body: http.NoBody}, nil
-	})
-	if _, err := c.render(t.Context(), htmlRequest{TargetURL: "https://site.example"}); !errors.Is(err, FCTimeout) {
-		t.Fatalf("FC returned %v, want %s", err, FCTimeout)
-	}
-}
-
 func TestCollectorCheckDetectsMisroutedTunnel(t *testing.T) {
-	c := New(config.Collector{Backend: config.CollectorSelfHosted, PageURL: "http://127.0.0.1:19000/",
+	c := New(config.Collector{PageURL: "http://127.0.0.1:19000/",
 		YahooFleamarketURL: "http://127.0.0.1:19001/search", XianyuURL: "http://127.0.0.1:19002/search"}, config.Yahoo{})
 	sources := map[string]string{"19000": "page", "19001": "yahooFleamarket", "19002": "xianyu"}
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -531,7 +500,7 @@ func TestCollectorFixtureServer(t *testing.T) {
 	if base == "" {
 		t.Skip("set GOODS_HUNTER_TEST_PAGE_URL to run companion collector fixtures")
 	}
-	c := New(config.Collector{Backend: config.CollectorSelfHosted, PageURL: base, YahooFleamarketURL: os.Getenv("GOODS_HUNTER_TEST_FLEA_URL"),
+	c := New(config.Collector{PageURL: base, YahooFleamarketURL: os.Getenv("GOODS_HUNTER_TEST_FLEA_URL"),
 		XianyuURL: os.Getenv("GOODS_HUNTER_TEST_XIANYU_URL")}, config.Yahoo{})
 	for _, tc := range []struct {
 		site    model.Site

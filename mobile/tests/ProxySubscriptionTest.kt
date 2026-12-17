@@ -27,7 +27,9 @@ fun main(args: Array<String>) {
     .getJSONObject("realitySettings").getString("shortId") == "fa01")
   check(nodes.getJSONObject(2).getString("name") == "VM 示例")
   check(runCatching { parseSubscription(encoded("<html>error</html>")) }.isFailure)
-  check(marketDomains.none { it.endsWith("goofish.com") })
+  check(directHost("www.goofish.com", null) && directHost("img.alicdn.com", null))
+  check(directHost("app.example", "app.example") && !directHost("cdn.app.example", "app.example"))
+  check(!directHost("notgoofish.com", null) && !directHost("img.external.example", null))
   for (i in 0 until nodes.length()) {
     val config = xrayConfig(nodes.getJSONObject(i), 17891)
     check(config.getJSONArray("inbounds").getJSONObject(0).getString("listen") == "127.0.0.1")

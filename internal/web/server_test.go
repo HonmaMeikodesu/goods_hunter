@@ -2,8 +2,6 @@ package web
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -30,38 +28,6 @@ import (
 	"github.com/HonmaMeikodesu/goods_hunter/internal/notify"
 	"github.com/HonmaMeikodesu/goods_hunter/internal/store"
 )
-
-func TestProxyEndpointMatchesCollectorPayload(t *testing.T) {
-	key := make([]byte, 32)
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	contents := []byte("proxies: []\n# 模拟配置\n")
-	if err := os.WriteFile(path, contents, 0600); err != nil {
-		t.Fatal(err)
-	}
-	server, err := New(config.Config{ProxyKey: key, ProxyPath: path}, nil, nil, slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := httptest.NewRecorder()
-	server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/config/proxy", nil))
-	var payload proxyPayload
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &payload) != nil {
-		t.Fatalf("bad proxy response: %s", rec.Body)
-	}
-	raw, _ := json.Marshal(payload.Data)
-	expected := sha256.Sum256(raw)
-	if payload.Digest != hex.EncodeToString(expected[:]) {
-		t.Fatal("proxy payload digest differs from the companion collector")
-	}
-	block, _ := aes.NewCipher(key)
-	aead, _ := cipher.NewGCM(block)
-	nonce, _ := hex.DecodeString(payload.Data.IV)
-	message, _ := hex.DecodeString(payload.Data.Message)
-	plain, err := aead.Open(nil, nonce, message, nil)
-	if err != nil || string(plain) != string(contents) {
-		t.Fatalf("companion decryption failed: %v", err)
-	}
-}
 
 type mailCapture struct {
 	messages []notify.Message
@@ -213,7 +179,6 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	}
 	token := session.Data.Token
 	call("POST", mobile+"collector", "application/json", `{"backend":"invalid"}`, nil, 400, "040001", token)
-	call("POST", mobile+"collector", "application/json", `{"backend":"fc"}`, nil, 400, "040008", token)
 	call("POST", mobile+"phone-result", "application/json", `{"runId":"stale"}`, nil, 400, "030502", token)
 	if out := call("POST", mobile+"phone-work", "application/json", `{}`, nil, 200, "200", token); !strings.Contains(out.Body.String(), `"enabled":false`) {
 		t.Fatal("phone work available before switching")

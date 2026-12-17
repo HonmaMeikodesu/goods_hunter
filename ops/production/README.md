@@ -10,6 +10,12 @@
 
 发布记录可以用 `journalctl -u goods-hunter-deploy.service` 查看。服务器安装时将 `deploy.py` 放到 `/usr/local/sbin/goods-hunter-deploy`，将 `build.sh` 放到 `/usr/local/libexec/goods-hunter-build`，并安装 [systemd 单元](systemd/)。
 
+生产构建默认通过 Goproxy.cn 下载 Go 模块。构建进程可设置 `GOPROXY` 覆盖。
+
+## 自托管采集
+
+服务端默认通过回环端口连接采集容器。使用 `-check` 检查数据库、Redis 和任务，使用 `-check-collectors` 单独验证三路采集。部署步骤见[自托管采集](../collectors/README.md)。
+
 ## App 的 HTTPS 入口
 
 App 的 HTTPS 入口通过专用 Cloudflare Tunnel 转发 `/api/mobile/` 到本机 `127.0.0.1:7001`。隧道由 `goods-hunter-tunnel.service` 运行。部署域名放在 `/etc/goods-hunter-tunnel.yml`，专用运行凭据放在 `/etc/goods-hunter/tunnel.env`。
@@ -33,4 +39,4 @@ YAHOO_BROWSER_PROXY=http://127.0.0.1:17890
 YAHOO_BROWSER_DISABLE_HTTP2=1
 ```
 
-goods hunter 自身的进程环境还需设置 `YAHOO_SESSION_FILE` 与 `YAHOO_SESSION_MAX_AGE_SECONDS`；会话 service 的 EnvironmentFile 不会传递给主应用。代理节点、账号 Cookie、SSH 密钥与 FC 凭据必须单独保管，不提交 Git。
+goods hunter 自身的进程环境还需设置 `YAHOO_SESSION_FILE` 与 `YAHOO_SESSION_MAX_AGE_SECONDS`。会话 service 的 EnvironmentFile 只供会话工具使用。代理节点、账号 Cookie 和 SSH 密钥存放在私有运行环境中。

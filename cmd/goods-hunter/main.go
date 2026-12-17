@@ -56,9 +56,9 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if opts.checkCollectors || (opts.check && cfg.Collector.Backend == config.CollectorSelfHosted) {
-		selfHosted := market.New(config.SelfHostedCollector(), cfg.Yahoo)
-		if err := selfHosted.Check(ctx); err != nil {
+	collector := market.New(cfg.Collector, cfg.Yahoo)
+	if opts.checkCollectors {
+		if err := collector.Check(ctx); err != nil {
 			return err
 		}
 		logger.Info("Self-hosted collector HTTP endpoints checked")
@@ -66,7 +66,6 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 			return nil
 		}
 	}
-	collector := market.New(cfg.Collector, cfg.Yahoo)
 	if opts.yahooSession {
 		if cfg.Yahoo.SessionFile == "" {
 			return errors.New("YAHOO_SESSION_FILE is required")
@@ -127,7 +126,7 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 	}
 	cancelSetup()
 	if opts.check {
-		logger.Info("MySQL schema, Redis and saved watchers checked", "collector_backend", cfg.Collector.Backend)
+		logger.Info("MySQL schema, Redis and saved watchers checked")
 		return nil
 	}
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -140,7 +139,7 @@ func run(ctx context.Context, opts options, logger *slog.Logger) error {
 		BaseContext: func(net.Listener) context.Context { return runCtx },
 	}
 	service.Start()
-	logger.Info("goods-hunter listening", "address", listener.Addr(), "collector_backend", cfg.Collector.Backend)
+	logger.Info("goods-hunter listening", "address", listener.Addr())
 	return serve(ctx, server, listener, service, cancelJobs)
 }
 

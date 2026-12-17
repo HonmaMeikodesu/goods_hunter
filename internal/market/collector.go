@@ -18,26 +18,16 @@ import (
 
 type Client struct {
 	endpoints config.Collector
-	failures  collectorFailures
 	yahoo     config.Yahoo
 	http      *http.Client
-}
-
-type collectorFailures struct {
-	configuration, accessDenied, requestFailed, timeout Failure
 }
 
 func New(endpoints config.Collector, yahoo config.Yahoo) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DisableKeepAlives = true
-	failures := collectorFailures{CollectorConfiguration, CollectorAccessDenied, CollectorRequestFailed, CollectorTimeout}
-	if endpoints.Backend == config.CollectorFC {
-		failures = collectorFailures{FCConfiguration, FCAccessDenied, FCRequestFailed, FCTimeout}
-	}
 	return &Client{
 		endpoints: endpoints,
-		failures:  failures,
 		yahoo:     yahoo,
 		http: &http.Client{
 			Transport: transport,
@@ -80,9 +70,6 @@ func (c *Client) invoke(ctx context.Context, endpoint string, input, output any)
 	if err != nil {
 		return err
 	}
-	if c.endpoints.Backend == config.CollectorFC && (c.endpoints.AccessKeyID == "" || c.endpoints.AccessKeySecret == "") {
-		return FCConfiguration
-	}
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return InvalidRequest
@@ -94,12 +81,12 @@ func (c *Client) collectorEndpoint(endpoint string) (*url.URL, error) {
 	target, err := url.Parse(endpoint)
 	if err != nil || target.Hostname() == "" || target.User != nil || target.Fragment != "" ||
 		(target.Scheme != "http" && target.Scheme != "https") {
-		return nil, c.failures.configuration
+		return nil, CollectorConfiguration
 	}
 	host := target.Hostname()
-	if c.endpoints.Backend == config.CollectorSelfHosted && target.Scheme == "http" &&
+	if target.Scheme == "http" &&
 		!net.ParseIP(host).IsLoopback() && !strings.EqualFold(host, "localhost") {
-		return nil, c.failures.configuration
+		return nil, CollectorConfiguration
 	}
 	return target, nil
 }
@@ -107,29 +94,24 @@ func (c *Client) collectorEndpoint(endpoint string) (*url.URL, error) {
 func (c *Client) request(ctx context.Context, method string, target *url.URL, payload io.Reader, output any) error {
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), payload)
 	if err != nil {
-		return c.failures.configuration
+		return CollectorConfiguration
 	}
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
-		if c.endpoints.Backend == config.CollectorFC {
-			date := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-			request.Header.Set("X-Acs-Date", date)
-			request.Header.Set("Authorization", authorization(target, date, c.endpoints.AccessKeyID, c.endpoints.AccessKeySecret))
-		}
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
-			return c.failures.timeout
+			return CollectorTimeout
 		}
-		return c.failures.requestFailed
+		return CollectorRequestFailed
 	}
 	defer response.Body.Close()
 	const maxResponse = 32 << 20
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
 	if err != nil {
-		return c.failures.requestFailed
+		return CollectorRequestFailed
 	}
 	if len(raw) > maxResponse {
 		return InvalidResponse
@@ -142,13 +124,13 @@ func (c *Client) request(ctx context.Context, method string, target *url.URL, pa
 		}
 		switch response.StatusCode {
 		case 401, 403:
-			return c.failures.accessDenied
+			return CollectorAccessDenied
 		case 429:
 			return RateLimited
 		case 504:
-			return c.failures.timeout
+			return CollectorTimeout
 		default:
-			return c.failures.requestFailed
+			return CollectorRequestFailed
 		}
 	}
 	if json.Unmarshal(raw, output) != nil {
@@ -190,17 +172,4 @@ func (c *Client) checkHealth(ctx context.Context, endpoint, source string) error
 		return InvalidResponse
 	}
 	return nil
-}
-
-// Configured checks the FC targets locally without triggering a paid invocation.
-func (c *Client) Configured() bool {
-	if c.endpoints.Backend != config.CollectorFC || c.endpoints.AccessKeyID == "" || c.endpoints.AccessKeySecret == "" {
-		return false
-	}
-	for _, endpoint := range []string{c.endpoints.PageURL, c.endpoints.YahooFleamarketURL, c.endpoints.XianyuURL} {
-		if _, err := c.collectorEndpoint(endpoint); err != nil {
-			return false
-		}
-	}
-	return true
 }

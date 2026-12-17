@@ -35,9 +35,10 @@ const phoneSearch: PhoneSearchBrowser | undefined =
   typeof nativePhoneSearch.runBatch === 'function' ? nativePhoneSearch : undefined;
 const phoneAgent: {
   schedule(server: string, token: string, enabled: boolean): Promise<void>;
+  openListing(url: string): Promise<boolean>;
   proxySettings(command: string, value: string): Promise<string>;
 } | undefined = typeof nativePhoneSearch?.schedule === 'function' ? nativePhoneSearch : undefined;
-const collectorLabels = { fc: '阿里云 FC', 'self-hosted': '服务端容器', phone: '手机' } as const;
+const collectorLabels = { 'self-hosted': '服务端容器', phone: '手机' } as const;
 const androidNotifications: {
   start(server: string, token: string): Promise<void>;
   resume(server: string, token: string): Promise<boolean>;
@@ -686,7 +687,7 @@ function ProxyPanel() {
       <View style={styles.settingRow}>
         <View style={styles.grow}>
           <Text style={styles.siteName}>启用手机代理</Text>
-          <Text style={styles.subtle}>用于海外站点的内置搜索、登录和追踪。闲鱼和谷子猎手服务直连。</Text>
+          <Text style={styles.subtle}>海外搜索、登录、商品图片、详情和追踪均走代理。开启后海外链接在应用内打开。闲鱼和谷子猎手服务直连。</Text>
         </View>
         <SettingsToggle label="启用手机代理" value={!!config?.enabled} disabled={busy || !selected}
           onValueChange={value => void edit('enable', String(value))} />
@@ -1001,7 +1002,7 @@ function SiteRow({ site, group, status, tasksLoading, canRetry, onRetry, onError
           </View>
           {url && /^https:\/\/[^\s]+$/i.test(url) ?
             <ThemePressable accessibilityRole="link" accessibilityLabel={`在${name}搜索 ${keyword}`} ink={colors.primary}
-              onPress={() => void Linking.openURL(url).catch(() => onError(new Error('无法打开站点搜索页。')))}
+              onPress={() => openListing(url, onError)}
               style={styles.action}>
               <Text style={styles.actionText}>去原站搜索 ↗</Text>
             </ThemePressable>
@@ -1032,7 +1033,10 @@ function siteProgress({ running, succeeded, failed, total }: SiteStatus) {
 }
 
 function openListing(url: string, onError: (cause: unknown) => void) {
-  void Linking.openURL(url).catch(() => onError(new Error('无法打开商品链接。')));
+  void (async () => {
+    if (phoneAgent && await phoneAgent.openListing(url)) return;
+    await Linking.openURL(url);
+  })().catch(() => onError(new Error('无法打开网页，请检查链接和手机代理。')));
 }
 
 function unavailableLabel(site: Site) {

@@ -1,6 +1,21 @@
 package com.honmameiko.goodshunter
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.widget.Button
+import android.widget.LinearLayout
 import android.content.Context
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.facebook.react.modules.network.OkHttpClientProvider
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.io.IOException
 import android.os.Handler
 import android.os.Looper
 import androidx.webkit.ProxyConfig
@@ -28,31 +43,89 @@ internal object MarketProxy {
   private val main = Handler(Looper.getMainLooper())
   private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
     .proxy(Proxy.NO_PROXY).callTimeout(20, TimeUnit.SECONDS).build()
-  private var core: Process? = null
-  private var port = 0
+  @Volatile private var core: Process? = null
+  @Volatile private var port = -1
   private var overridden = false
 
-  // WebView proxy settings apply to all WebViews. Use an explicit domain list,
-  // wait for Chromium's acknowledgement and never add a DIRECT fallback.
+  @Volatile private var service: String? = null
+  private var configuredHost: String? = null
+  private val clients = java.util.concurrent.CopyOnWriteArrayList<okhttp3.ConnectionPool>()
+
+  fun setServiceHost(host: String) {
+    val next = host.lowercase().trimEnd('.')
+    if (next == service) return
+    service = next
+    worker.execute { if (port > 0) runCatching { configure(port) } }
+  }
+
+  // React Native uses this factory for both fetch and Fresco's image loader.
+  fun install(app: Context) {
+    val startup = CountDownLatch(1)
+    val selector = object : ProxySelector() {
+      override fun select(uri: URI): List<Proxy> {
+        val host = uri.host ?: return listOf(Proxy.NO_PROXY)
+        if (directHost(host, service) || uri.path.orEmpty().startsWith("/api/mobile/") && service == null)
+          return listOf(Proxy.NO_PROXY)
+        val current = port
+        if (current == 0) return listOf(Proxy.NO_PROXY)
+        // Never fall back to a direct connection while starting or after a proxy failure.
+        return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", current.coerceAtLeast(1))))
+      }
+      override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
+    }
+    OkHttpClientProvider.setOkHttpClientFactory {
+      OkHttpClientProvider.createClientBuilder().proxySelector(selector).addInterceptor { chain ->
+        val url = chain.request().url
+        if (port < 0 && !directHost(url.host, service) && !url.encodedPath.startsWith("/api/mobile/")) {
+          startup.await(10, TimeUnit.SECONDS)
+          if (port < 0) throw IOException("Proxy unavailable")
+        }
+        chain.proceed(chain.request())
+      }.build().also { clients.add(it.connectionPool) }
+    }
+    ready(app) { startup.countDown() }
+  }
+
+  fun openListing(context: Context, url: String, promise: Promise) {
+    val address = Uri.parse(url)
+    if (address.scheme !in listOf("http", "https") || address.host == null || address.userInfo != null) {
+      promise.reject("listing", "链接无效")
+      return
+    }
+    if (directHost(address.host!!, service)) return promise.resolve(false)
+    ready(context) { ok ->
+      if (!ok) promise.reject("market_proxy", "代理未就绪")
+      else if (port == 0) promise.resolve(false)
+      else try {
+        context.startActivity(Intent(context, ListingActivity::class.java).setData(address)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        promise.resolve(true)
+      } catch (_: Exception) { promise.reject("listing", "无法打开网页") }
+    }
+  }
+
+  // Wait for Chromium to apply the same routing policy before navigating.
   private fun configure(localPort: Int) {
     if (localPort == 0 && !overridden) return
+    val host = service
     val latch = CountDownLatch(1)
     var applied = false
     main.post {
       try {
-        check(WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) &&
-          WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS))
+        check(WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE))
         val controller = ProxyController.getInstance()
         val callback = Runnable { applied = true; latch.countDown() }
         if (localPort == 0) controller.clearProxyOverride({ it.run() }, callback)
         else {
-          val builder = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:$localPort").setReverseBypassEnabled(true)
-          marketDomains.forEach { builder.addBypassRule(it).addBypassRule("*.$it") }
+          val builder = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:$localPort")
+          host?.let { builder.addBypassRule(it) }
+          directDomains.forEach { builder.addBypassRule(it).addBypassRule("*.$it") }
           controller.setProxyOverride(builder.build(), { it.run() }, callback)
         }
       } catch (_: Exception) { latch.countDown() }
     }
     check(latch.await(5, TimeUnit.SECONDS) && applied)
+    configuredHost = host
     overridden = localPort != 0
   }
 
@@ -86,6 +159,7 @@ internal object MarketProxy {
     core?.destroy()
     core = process
     port = nextPort
+    clients.forEach { it.evictAll() }
   }
 
   private fun alive(process: Process?) = process != null && try {
@@ -97,6 +171,8 @@ internal object MarketProxy {
     configure(0)
     core?.destroy()
     core = null
+    if (port != 0) clients.forEach { it.evictAll() }
+    port = 0
   }
 
   private fun selected(data: JSONObject) = data.getJSONArray("nodes").getJSONObject(data.getInt("selected"))
@@ -108,6 +184,7 @@ internal object MarketProxy {
         val data = storage.read(app)
         if (data != null && data.getBoolean("enabled")) {
           if (!alive(core)) start(app, selected(data))
+          else if (configuredHost != service) configure(port)
         } else stop()
       }.isSuccess
       main.post { callback(ok) }
@@ -194,5 +271,49 @@ internal object MarketProxy {
         promise.reject("market_proxy", reason)
       }
     }
+  }
+}
+
+// Product pages share the same WebView cookies and proxy as searches, without
+// exposing a JavaScript bridge or launching another app on navigation.
+class ListingActivity : Activity() {
+  private lateinit var browser: WebView
+  override fun onCreate(state: Bundle?) {
+    super.onCreate(state)
+    val address = intent.data ?: return finish()
+    val panel = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      setBackgroundColor(getColor(R.color.goods_hunter_surface))
+    }
+    ViewCompat.setOnApplyWindowInsetsListener(panel) { view, insets ->
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+      view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      insets
+    }
+    panel.addView(Button(this).apply { text = "关闭网页"; setOnClickListener { finish() } })
+    browser = WebView(this).apply {
+      configurePhoneSearchSettings()
+      webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+          request.url.scheme !in listOf("https", "http") || request.url.userInfo != null
+      }
+    }
+    panel.addView(browser, LinearLayout.LayoutParams(-1, 0, 1f))
+    setContentView(panel)
+    MarketProxy.ready(this) { ok ->
+      if (isDestroyed || isFinishing) return@ready
+      if (ok) browser.loadUrl(address.toString()) else finish()
+    }
+  }
+  @Deprecated("Android back navigation")
+  override fun onBackPressed() {
+    if (browser.canGoBack()) browser.goBack() else finish()
+  }
+  override fun onDestroy() {
+    if (::browser.isInitialized) {
+      (browser.parent as? LinearLayout)?.removeView(browser)
+      browser.destroy()
+    }
+    super.onDestroy()
   }
 }

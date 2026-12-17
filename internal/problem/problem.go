@@ -25,6 +25,5 @@ const (
 	PriceTrackingLink        Code = "040005"
 	PriceTrackInterval       Code = "040006"
 	RemoteBrowserUnavailable Code = "040007"
-	FCUnavailable            Code = "040008"
 	ContainerUnavailable     Code = "040009"
 )

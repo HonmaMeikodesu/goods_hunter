@@ -28,6 +28,7 @@ type taskCollector interface {
 type Collector interface {
 	taskCollector
 	YahooHeartbeat(context.Context) string
+	Check(context.Context) error
 }
 
 type Service struct {
@@ -67,7 +68,7 @@ type job struct {
 func New(ctx context.Context, cfg config.Config, db *store.Store, cache *redis.Client, collector Collector, sender notify.Sender, logger *slog.Logger) *Service {
 	return &Service{
 		ctx: ctx, cfg: cfg, db: db, cache: cache, collector: collector, sender: sender, logger: logger,
-		scheduled: newScheduledCollectors(cfg),
+		scheduled: newScheduledCollectors(),
 		cron:      cron.New(cron.WithLocation(cfg.Location)),
 		jobs:      make(map[jobKey]*job), queue: make(chan struct{}, 1),
 		scans: make(map[string]map[model.Site]*siteScan), scanSlots: make(chan struct{}, 3),

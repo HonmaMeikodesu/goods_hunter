@@ -61,7 +61,7 @@ func TestTrackedAuctionSnapshotChecksListingIdentity(t *testing.T) {
 	const html = `<meta property="og:title" content="Auction fixture">
 		<dl><dt>即決</dt><dd>8,000円</dd><dt>現在:</dt><dd><span>3,500</span>円</dd></dl>`
 	for _, id := range []string{"a123456", "a543210"} {
-		fc := fakeCollector(t, func(r *http.Request) (int, any) {
+		client := fakeCollector(t, func(r *http.Request) (int, any) {
 			var request htmlRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
 				request.TargetURL != DetailURL("yahoo", "a123456") {
@@ -71,7 +71,7 @@ func TestTrackedAuctionSnapshotChecksListingIdentity(t *testing.T) {
 				"success": true, "content": html, "url": "https://page.auctions.yahoo.co.jp/jp/auction/" + id,
 			}
 		})
-		snapshot, err := fc.Snapshot(t.Context(), target)
+		snapshot, err := client.Snapshot(t.Context(), target)
 		if id == target.GoodID {
 			if err != nil || snapshot.Price != "¥3500" || snapshot.ID != id {
 				t.Fatalf("wrong auction snapshot: %+v (%v)", snapshot, err)

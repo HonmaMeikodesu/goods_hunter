@@ -1,7 +1,7 @@
 # Yahoo 拍卖登录会话维护
 
 
-实现位置：`tools/yahoo-session/session_manager.py`。首次用有界面的 Chrome 手工登录，以后定时启动同一个 profile 的 headless Chrome，访问 `https://auctions.yahoo.co.jp/my`，验证登录后原子更新 Cookie 快照，再退出浏览器。采集仍由阿里云 FC 执行，goods hunter 每轮读取最新快照并传给 FC。
+维护脚本位于 `tools/yahoo-session/session_manager.py`。首次用有界面的 Chrome 手工登录，以后定时启动同一个 profile 的 headless Chrome，访问 `https://auctions.yahoo.co.jp/my`，验证登录后原子更新 Cookie 快照，再退出浏览器。Goods Hunter 每轮读取最新快照并传给[网页采集器](../ops/collectors/README.md)。
 
 ## 准备
 
@@ -65,7 +65,7 @@ ssh -N -L 6080:127.0.0.1:6080 user@server
 ## 验证后接入应用
 
 
-先运行一次 headless 刷新，然后检查 FC：
+先运行一次 headless 刷新，再通过网页采集器验证会话。
 
 ```bash
 tools/yahoo-session/.venv/bin/python tools/yahoo-session/session_manager.py refresh
@@ -74,7 +74,7 @@ go run ./cmd/goods-hunter -check-yahoo-session
 ```
 
 
-确认会话工具报告 `ready` 后，核对 FC 读取的会话。将绝对路径的 `YAHOO_SESSION_FILE` 放入 **goods hunter 自身的启动环境** 后重启应用一次。配置的快照有效期需要覆盖两次定时刷新之间的间隔。
+确认会话工具报告 `ready` 后，核对采集容器读取的会话。将绝对路径的 `YAHOO_SESSION_FILE` 放入 **goods hunter 自身的启动环境** 后重启应用一次。配置的快照有效期需要覆盖两次定时刷新之间的间隔。
 
 ## 每天自动刷新
 

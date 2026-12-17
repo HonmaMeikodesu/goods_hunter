@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/HonmaMeikodesu/goods_hunter/internal/config"
 	"github.com/andybalholm/cascadia"
 )
 
@@ -171,17 +170,17 @@ func (c *Client) YahooHeartbeat(ctx context.Context) string {
 	}
 	response, err := c.render(ctx, htmlRequest{TargetURL: yahooURL + "/my", Cookies: &cookies, Retries: 1})
 	if err != nil {
-		return c.yahooHeartbeatReason(string(FailureOf(err)))
+		return string(FailureOf(err))
 	}
 	if yahooLoginRedirect(response.URL) {
-		return c.yahooHeartbeatReason("NEEDS_LOGIN")
+		return "NEEDS_LOGIN"
 	}
 	doc, err := readHTML(response)
 	if err != nil {
-		return c.yahooHeartbeatReason(string(FailureOf(err)))
+		return string(FailureOf(err))
 	}
 	if !yahooMyPage(response.URL) {
-		return c.yahooHeartbeatReason(string(TargetMismatch))
+		return string(TargetMismatch)
 	}
 	selector := c.yahoo.AuthenticatedSelector
 	if selector == "" {
@@ -189,19 +188,7 @@ func (c *Client) YahooHeartbeat(ctx context.Context) string {
 	}
 	matcher, err := cascadia.Compile(selector)
 	if err != nil || doc.FindMatcher(matcher).Length() == 0 {
-		return c.yahooHeartbeatReason("AUTH_UNVERIFIED")
+		return "AUTH_UNVERIFIED"
 	}
 	return "OK"
-}
-
-func (c *Client) yahooHeartbeatReason(reason string) string {
-	if c.endpoints.Backend != config.CollectorFC {
-		return reason
-	}
-	switch reason {
-	case "NEEDS_LOGIN", "AUTH_UNVERIFIED":
-		return "FC_" + reason
-	default:
-		return "FC_CHECK_FAILED"
-	}
 }

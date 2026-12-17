@@ -41,6 +41,8 @@ func (f *fixtureCollector) Snapshot(ctx context.Context, condition model.Conditi
 	return f.snapshot, nil
 }
 
+func (f *fixtureCollector) Check(context.Context) error { return nil }
+
 func (f *fixtureCollector) YahooHeartbeat(context.Context) string { return f.heartbeat }
 
 type fixtureSender struct {
@@ -668,7 +670,7 @@ func checkYahooAlert(t *testing.T, s *Service, collector *fixtureCollector, send
 	}
 	t.Cleanup(func() { _ = s.cache.Del(context.Background(), yahooAlertKey).Err() })
 	begin := len(sender.outbox)
-	for _, reason := range []string{"FC_CHECK_FAILED", string(market.CollectorRequestFailed), "NEEDS_LOGIN", "OK", "COOKIES_EXPIRED"} {
+	for _, reason := range []string{string(market.CollectorRequestFailed), "NEEDS_LOGIN", "OK", "COOKIES_EXPIRED"} {
 		collector.heartbeat = reason
 		s.checkYahoo(ctx)
 	}
@@ -804,15 +806,19 @@ func checkScheduledCollectors(t *testing.T, s *Service, owner, mercariID string,
 		t.Fatal("offline tick damaged a price or availability")
 	}
 	expectAlerts(t, s.db, owner, cursor, 0)
-	hosted := config.Collector{Backend: config.CollectorSelfHosted, PageURL: testCollectorServer(t, "page").URL,
+	hosted := config.Collector{PageURL: testCollectorServer(t, "page").URL,
 		YahooFleamarketURL: testCollectorServer(t, "yahooFleamarket").URL, XianyuURL: testCollectorServer(t, "xianyu").URL}
-	s.scheduled.container = market.New(hosted, config.Yahoo{})
+	broken := hosted
+	broken.XianyuURL = hosted.PageURL
+	s.collector = market.New(broken, config.Yahoo{})
+	if err := s.SwitchCollector(ctx, owner, config.CollectorSelfHosted); !errors.Is(err, problem.ContainerUnavailable) ||
+		s.ScheduledCollector(owner).Backend != config.CollectorPhone || restore().ScheduledCollector(owner).Backend != config.CollectorPhone {
+		t.Fatal("misrouted collector replaced the working phone preference")
+	}
+	s.collector = market.New(hosted, config.Yahoo{})
 	checkSwitchAwayFromPhone(t, s, owner)
-	hosted.Backend = config.CollectorFC
-	hosted.AccessKeyID, hosted.AccessKeySecret = "fixture", "fixture"
-	s.scheduled.fc = market.New(hosted, config.Yahoo{})
-	if err := s.SwitchCollector(ctx, owner, config.CollectorFC); err != nil || s.dispatch(owner) != s.scheduled.fc {
-		t.Fatalf("FC switch: %v", err)
+	if restore().ScheduledCollector(owner).Backend != config.CollectorSelfHosted {
+		t.Fatal("container selection was not restored")
 	}
 }
 
@@ -831,7 +837,7 @@ func checkSwitchAwayFromPhone(t *testing.T, s *Service, owner string) {
 		t.Fatal("phone did not receive the in-flight search")
 	}
 	waiting := startPhonePoll(t, ctx, s, owner)
-	if err := s.SwitchCollector(ctx, owner, config.CollectorSelfHosted); err != nil || s.dispatch(owner) != s.scheduled.container {
+	if err := s.SwitchCollector(ctx, owner, config.CollectorSelfHosted); err != nil || s.dispatch(owner) != s.collector {
 		t.Fatalf("container switch: %v", err)
 	}
 	if next := <-waiting; next.Enabled || ctx.Err() != nil || s.ScheduledCollector(owner).PhoneOnline {

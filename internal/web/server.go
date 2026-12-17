@@ -28,7 +28,6 @@ var themedLoginHTML = themedForm(loginHTML)
 type server struct {
 	accounts  *accounts.Service
 	hunters   *hunter.Service
-	proxy     proxyConfig
 	logger    *slog.Logger
 	cookieKey string
 	secure    bool
@@ -37,15 +36,11 @@ type server struct {
 }
 
 func New(cfg config.Config, accounts *accounts.Service, hunters *hunter.Service, logger *slog.Logger) (http.Handler, error) {
-	proxy, err := newProxyConfig(cfg.ProxyPath, cfg.ProxyKey)
-	if err != nil {
-		return nil, err
-	}
 	browsers, err := newRemoteBrowsers(cfg.Mobile.RemoteBrowsers)
 	if err != nil {
 		return nil, err
 	}
-	s := &server{accounts: accounts, hunters: hunters, proxy: proxy, logger: logger,
+	s := &server{accounts: accounts, hunters: hunters, logger: logger,
 		cookieKey: cfg.CookieKey, secure: strings.HasPrefix(cfg.PublicURL, "https://"), mobile: cfg.Mobile, browsers: browsers}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.home)
@@ -54,7 +49,6 @@ func New(cfg config.Config, accounts *accounts.Service, hunters *hunter.Service,
 	mux.HandleFunc("POST /register", s.register)
 	mux.HandleFunc("POST /register/{$}", s.register)
 	mux.HandleFunc("GET /register/confirm", s.confirm)
-	mux.HandleFunc("GET /api/config/proxy", s.getProxy)
 	mux.HandleFunc("POST /goods/registerGoodsWatcher", s.withLogin(s.registerWatcher))
 	mux.HandleFunc("GET /goods/registerSurveillanceWatcher", s.withLogin(s.registerSurveillance))
 	mux.HandleFunc("GET /goods/listGoodsWatcher", s.withLogin(s.listWatchers))
@@ -177,16 +171,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) confirm(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, nil, s.accounts.Confirm(r.Context(), r.URL.Query().Get("code")))
-}
-
-func (s *server) getProxy(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.proxy.payload()
-	if err != nil {
-		s.respond(w, r, nil, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, payload)
 }
 
 type authedHandler func(*http.Request, string) (any, error)

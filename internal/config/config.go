@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,13 +19,10 @@ type Config struct {
 	PublicURL string
 	MySQLDSN  string
 	RedisURL  string
-	ProxyPath string
-	ProxyKey  []byte
 	CookieKey string
 	Location  *time.Location
 	Email     Email
 	Collector Collector
-	FC        Collector
 	Yahoo     Yahoo
 	Mobile    Mobile
 }
@@ -49,18 +45,14 @@ type Email struct {
 type CollectorBackend string
 
 const (
-	CollectorFC         CollectorBackend = "fc"
 	CollectorSelfHosted CollectorBackend = "self-hosted"
 	CollectorPhone      CollectorBackend = "phone"
 )
 
 type Collector struct {
-	Backend            CollectorBackend `json:"-"`
-	PageURL            string           `json:"url"`
+	PageURL            string
 	YahooFleamarketURL string
 	XianyuURL          string
-	AccessKeyID        string
-	AccessKeySecret    string
 }
 
 type Yahoo struct {
@@ -76,7 +68,6 @@ func Load() (Config, error) {
 		Addr:      env("GOODS_HUNTER_ADDR", ":7001"),
 		MySQLDSN:  os.Getenv("GOODS_HUNTER_MYSQL_DSN"),
 		RedisURL:  env("GOODS_HUNTER_REDIS_URL", "redis://127.0.0.1:6379/0"),
-		ProxyPath: filepath.Join(dir, "config.yaml"),
 		CookieKey: os.Getenv("GOODS_HUNTER_COOKIE_KEY"),
 		Yahoo: Yahoo{
 			SessionFile:           os.Getenv("YAHOO_SESSION_FILE"),
@@ -85,24 +76,15 @@ func Load() (Config, error) {
 		},
 	}
 	var err error
-	cfg.Collector, err = loadCollector(dir)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.FC = cfg.Collector
-	if cfg.Collector.Backend == CollectorSelfHosted {
-		// A missing or broken optional FC config must not block a self-hosted start.
-		cfg.FC, _ = loadFC(dir)
-	}
+	cfg.Collector = SelfHostedCollector()
 	cfg.Location, err = time.LoadLocation("Asia/Shanghai")
 	if err != nil {
 		return Config{}, err
 	}
 	var server struct{ ServerHost string }
-	var secret struct{ K string }
 	for name, dest := range map[string]any{
-		"server.json": &server, "secret.json": &secret,
-		"email.json": &cfg.Email,
+		"server.json": &server,
+		"email.json":  &cfg.Email,
 	} {
 		if err := readConfig(filepath.Join(dir, name), dest); err != nil {
 			return Config{}, err
@@ -121,12 +103,6 @@ func Load() (Config, error) {
 		return Config{}, errors.New("invalid public URL")
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
-	if secret.K != "" {
-		cfg.ProxyKey, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(secret.K, "="))
-		if err != nil {
-			return Config{}, errors.New("invalid proxy key in secret.json")
-		}
-	}
 	maxAge, err := strconv.ParseInt(env("YAHOO_SESSION_MAX_AGE_SECONDS", "21600"), 10, 32)
 	if err != nil || maxAge <= 0 {
 		return Config{}, errors.New("YAHOO_SESSION_MAX_AGE_SECONDS must be a positive integer")
@@ -150,30 +126,8 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-func loadCollector(dir string) (Collector, error) {
-	switch CollectorBackend(env("GOODS_HUNTER_COLLECTOR_BACKEND", string(CollectorFC))) {
-	case CollectorFC:
-		return loadFC(dir)
-	case CollectorSelfHosted:
-		return SelfHostedCollector(), nil
-	default:
-		return Collector{}, errors.New("GOODS_HUNTER_COLLECTOR_BACKEND must be fc or self-hosted")
-	}
-}
-
-func loadFC(dir string) (Collector, error) {
-	cfg := Collector{Backend: CollectorFC}
-	if err := readConfig(filepath.Join(dir, "alicloud.json"), &cfg); err != nil {
-		return Collector{}, err
-	}
-	cfg.YahooFleamarketURL = env("YAHOO_FLEAMARKET_FC_URL", cfg.YahooFleamarketURL)
-	cfg.XianyuURL = env("XIANYU_FC_URL", cfg.XianyuURL)
-	return cfg, nil
-}
-
 func SelfHostedCollector() Collector {
 	return Collector{
-		Backend:            CollectorSelfHosted,
 		PageURL:            env("GOODS_HUNTER_COLLECTOR_PAGE_URL", "http://127.0.0.1:19000/"),
 		YahooFleamarketURL: env("GOODS_HUNTER_COLLECTOR_YAHOO_FLEAMARKET_URL", "http://127.0.0.1:19001/search"),
 		XianyuURL:          env("GOODS_HUNTER_COLLECTOR_XIANYU_URL", "http://127.0.0.1:19002/search"),

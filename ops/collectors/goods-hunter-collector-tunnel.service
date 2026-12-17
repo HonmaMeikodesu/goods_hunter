@@ -1,0 +1,11 @@
+[Unit]
+Description=Goods Hunter private collector connection
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -F %h/.config/goods-hunter/collector-ssh.conf -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:19000:127.0.0.1:19000 -R 127.0.0.1:19001:127.0.0.1:19001 -R 127.0.0.1:19002:127.0.0.1:19002 goods-hunter-collector
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

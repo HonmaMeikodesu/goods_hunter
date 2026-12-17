@@ -13,12 +13,11 @@ import (
 
 // The selected backend is durable. Phone delivery requires a live poll.
 type scheduledCollectors struct {
-	mu            sync.Mutex
-	saveMu        sync.Mutex
-	choices       map[string]config.CollectorBackend
-	phones        map[string]*phoneSession
-	runs          map[string]*phoneRun
-	fc, container *market.Client
+	mu      sync.Mutex
+	saveMu  sync.Mutex
+	choices map[string]config.CollectorBackend
+	phones  map[string]*phoneSession
+	runs    map[string]*phoneRun
 }
 
 type phoneSession struct {
@@ -58,29 +57,20 @@ type PhoneWork struct {
 	RequiresYahooLogin bool       `json:"requiresYahooLogin"`
 }
 
-func newScheduledCollectors(cfg config.Config) scheduledCollectors {
-	fc, container := cfg.FC, config.SelfHostedCollector()
-	switch cfg.Collector.Backend {
-	case config.CollectorSelfHosted:
-		container = cfg.Collector
-	case config.CollectorFC:
-		fc = cfg.Collector
-	}
+func newScheduledCollectors() scheduledCollectors {
 	return scheduledCollectors{
-		choices: make(map[string]config.CollectorBackend), phones: make(map[string]*phoneSession), runs: make(map[string]*phoneRun),
-		fc: market.New(fc, cfg.Yahoo), container: market.New(container, cfg.Yahoo),
+		choices: make(map[string]config.CollectorBackend),
+		phones:  make(map[string]*phoneSession),
+		runs:    make(map[string]*phoneRun),
 	}
 }
 
 // The server default remains in force until this account makes a choice.
 func (s *Service) backendLocked(owner string) config.CollectorBackend {
-	if backend := s.scheduled.choices[owner]; backend != "" {
-		return backend
+	if s.scheduled.choices[owner] == config.CollectorPhone {
+		return config.CollectorPhone
 	}
-	if s.cfg.Collector.Backend == config.CollectorSelfHosted {
-		return config.CollectorSelfHosted
-	}
-	return config.CollectorFC
+	return config.CollectorSelfHosted
 }
 
 func (s *Service) ScheduledCollector(owner string) CollectorState {
@@ -92,14 +82,10 @@ func (s *Service) ScheduledCollector(owner string) CollectorState {
 
 func (s *Service) SwitchCollector(ctx context.Context, owner string, backend config.CollectorBackend) error {
 	switch backend {
-	case config.CollectorFC:
-		if !s.scheduled.fc.Configured() {
-			return problem.FCUnavailable
-		}
 	case config.CollectorSelfHosted:
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if err := s.scheduled.container.Check(check); err != nil {
+		if err := s.collector.Check(check); err != nil {
 			return problem.ContainerUnavailable
 		}
 	case config.CollectorPhone:
@@ -129,13 +115,7 @@ func (s *Service) dispatch(owner string) taskCollector {
 	if backend == config.CollectorPhone {
 		return phoneCollector{s, owner}
 	}
-	if backend == s.cfg.Collector.Backend || s.scheduled.choices[owner] == "" {
-		return s.collector
-	}
-	if backend == config.CollectorSelfHosted {
-		return s.scheduled.container
-	}
-	return s.scheduled.fc
+	return s.collector
 }
 
 // The unbuffered channel only hands work to a connected phone. There is no

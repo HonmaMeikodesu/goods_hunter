@@ -16,7 +16,7 @@ func (s *Service) checkYahoo(ctx context.Context) {
 	reason := s.collector.YahooHeartbeat(ctx)
 	s.logger.Info("Yahoo session check", "reason", reason)
 	switch reason {
-	case "NEEDS_LOGIN", "FC_NEEDS_LOGIN", "COOKIES_EXPIRED":
+	case "NEEDS_LOGIN", "COOKIES_EXPIRED":
 	default:
 		return
 	}

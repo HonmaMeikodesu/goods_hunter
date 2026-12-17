@@ -926,6 +926,12 @@ class PhoneSearchModule(private val context: ReactApplicationContext) : ReactCon
   override fun getName() = MODULE_NAME
 
   @ReactMethod
+  fun setServiceHost(host: String) = MarketProxy.setServiceHost(host)
+
+  @ReactMethod
+  fun openListing(url: String, promise: Promise) = MarketProxy.openListing(context, url, promise)
+
+  @ReactMethod
   fun proxySettings(command: String, argument: String, promise: Promise) =
     MarketProxy.edit(context, command, argument, promise)
 

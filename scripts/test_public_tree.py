@@ -15,7 +15,7 @@ class PublicTreeTest(unittest.TestCase):
             "socks5://proxy.example.net:1080",
             "http://[2001:db8::1]:8080 https://127.0.0.1 https://10.0.2.2",
             "--publish 127.0.0.1::8080",
-            "URL=https://<fc-host>/search YAHOO_PROXY_PASSWORD=$PROXY_PASSWORD",
+            "URL=https://<collector-host>/search YAHOO_PROXY_PASSWORD=$PROXY_PASSWORD",
             "GOODS_HUNTER_MOBILE_ORIGIN=https://<public-origin>",
             "GOODS_HUNTER_MOBILE_ORIGIN=https://server.example.net",
             "GOODS_HUNTER_MOBILE_CODE=$MOBILE_CODE GOODS_HUNTER_MOBILE_SESSION=${MOBILE_SESSION}",
@@ -30,12 +30,12 @@ class PublicTreeTest(unittest.TestCase):
         ipv4 = ".".join(("172", "18", "20", "42"))
         ipv6 = "::".join(("fd00", "42"))
         samples = {
-            f"https://{host}/api/mobile/updates/manifest": "non-example mobile or proxy endpoint host",
+            f"https://{host}/api/mobile/updates/manifest": "non-example mobile endpoint host",
             f"YAHOO_SSH_HOST={host}": "non-example deployment setting host",
             f"GOODS_HUNTER_MOBILE_ORIGIN={host}": "non-example deployment setting host",
             "GOODS_HUNTER_MOBILE_ORIGIN=" + "private-service": "non-example deployment setting host",
             f'"GOODS_HUNTER_MOBILE_ORIGIN": "https://{host}"': "non-example deployment setting host",
-            "FC domain: " + "sample.cn-hangzhou" + ".fcapp.run": "literal FC service host",
+            f"GOODS_HUNTER_COLLECTOR_PAGE_URL=https://{host}/": "non-example deployment setting host",
             f"origin={ipv4}.": "non-example IP address",
             f"https://[{ipv6}]/release": "non-example IP address",
         }
