@@ -6,6 +6,13 @@ function task(id, searchUrl, phoneSearch = true) {
   return { id, keyword: '同一个关键词', searchUrl, phoneSearch };
 }
 
+test('partially readable searches report skipped items and do not require retries', () => {
+  const tasks = phoneSearchGroups([{ site: 'Xianyu', tasks: [task('a', 'https://www.goofish.com/search?q=a')] }])[0].tasks;
+  const results = batchUpdates(tasks, [{ status: 'done', receipt: { extracted: 29, skipped: 1 } }]);
+  assert.equal(results[tasks[0].key].detail, '提取 29 件，跳过 1 件');
+  assert.deepEqual(pendingPhoneTasks(tasks, results), { completed: 1, unfinished: [], ready: [] });
+});
+
 test('stopping preserves uploads, separates verified tasks and retries only pending tasks', () => {
   const selected = phoneSearchGroups([{ site: 'Xianyu', tasks: ['a', 'b', 'c', 'd'].map(id =>
     task(id, 'https://www.goofish.com/search?q=' + id)) }])[0].tasks;

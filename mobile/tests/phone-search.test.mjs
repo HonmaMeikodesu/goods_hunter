@@ -1152,21 +1152,21 @@ test('Yahoo Fleamarket rejects a search snapshot for a different keyword', () =>
   assert.equal(result.payload, undefined);
 });
 
-function xianyuSearch({ page = '1/3', price = '￥12.34', abbreviated = false, verification = false,
+function xianyuSearch({ page = '1/3', price = '￥12.34', prices = [], abbreviated = false, verification = false,
   mobile = false, href = '/item?id=123&fixture=tracking', titles = ['Search result'], diagnostic = false, readiness = false,
-  sampleURL = 'https://www.goofish.com/search?q=figure' } = {}) {
-  const priceRow = {
-    querySelector: () => node(price),
-    querySelectorAll: () => abbreviated ? [node('万')] : [],
-  };
-  const listing = name => ({
+  includeResults = false, sampleURL = 'https://www.goofish.com/search?q=figure' } = {}) {
+  const listing = (name, index) => ({
     ...node(''), getAttribute() {
       if (diagnostic) throw new Error('Title length mode must not read item links');
-      return href;
+      return prices[index]?.href ?? href;
     },
     querySelector: selector => ({
       '[class*="row1-wrap-title--"]': { getAttribute: () => name },
-      '[class*="row3-wrap-price--"]': priceRow,
+      '[class*="row3-wrap-price--"]': {
+        querySelector: () => node(prices[index]?.text ?? price),
+        querySelectorAll: () => abbreviated ? [node('万')] : prices[index]?.unit ? [node(prices[index].unit)] : [],
+        textContent: (prices[index]?.prefix ?? '') + (prices[index]?.text ?? price) + (prices[index]?.suffix ?? ''),
+      },
     })[selector] ?? null,
   });
   const recommendation = { ...listing('示'.repeat(300)), closest: selector => selector.includes('empty-feed-container') ? {} : null };
@@ -1183,7 +1183,7 @@ function xianyuSearch({ page = '1/3', price = '￥12.34', abbreviated = false, v
   return extractMarketplace('XIANYU', 'https://www.goofish.com/search?q=figure', {
     querySelector: selector => selector === rootSelector ? root : null,
     querySelectorAll: selector => selector.startsWith('iframe') && verification ? [node('')] : [],
-  }, readiness ? { url: sampleURL, kind: 'search-readiness', matchesTask: true } :
+  }, readiness ? { url: sampleURL, kind: 'search-readiness', matchesTask: true, includeResults } :
     diagnostic ? { url: sampleURL, kind: 'xianyu-title-lengths' } : null);
 }
 
@@ -1203,6 +1203,35 @@ test('Xianyu reads search results without recommendations and converts yuan to f
   assert.deepEqual(JSON.parse(result.payload).items, [{
     href: 'https://www.goofish.com/item?id=123', name: 'Search result', price: '1234', image: '',
   }]);
+});
+
+test('Xianyu keeps daily rates distinct from sale prices and ignores adjacent interest counts', () => {
+  for (const mobile of [true, false]) {
+    const result = xianyuSearch({ mobile, titles: ['日租', '普通', '日租小数', '分开标价'], prices: [
+      { text: '￥25/天', suffix: '7人想要' },
+      { text: '¥25', suffix: '7人想要' },
+      { text: '￥25.15', unit: ' ／ 天 ' },
+      { prefix: '￥', text: '25', suffix: ' /天 7人想要', unit: '天' },
+    ] });
+    assert.equal(result.status, 'ready');
+    assert.deepEqual(JSON.parse(result.payload).items.map(i => [i.price, i.priceUnit]),
+      [['2500', 'day'], ['2500', undefined], ['2515', 'day'], ['2500', 'day']]);
+  }
+});
+
+test('Xianyu skips only unreadable cards, including during readiness checks', () => {
+  const options = { mobile: true, titles: ['面议', '界'.repeat(632), '缩写', '坏链接', '', '日租', '精度', '月租'],
+    prices: [{ text: '面议' }, { text: '￥29.80' }, { text: '1.2', unit: '万' },
+      { href: '/item?id=abc' }, {}, { text: '25/天', href: '/item?id=456' }, { text: '1.234' }, { text: '99/月' }] };
+  assert.deepEqual(xianyuSearch({ ...options, readiness: true }), { status: 'ready' });
+  const result = xianyuSearch({ ...options, readiness: true, includeResults: true });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(JSON.parse(result.payload).items.map(i => i.price), ['2980', '2500']);
+  assert.equal(result.report.skippedCards, 6);
+  assert.equal(result.report.invalidPrices, 4);
+  assert.equal(result.report.invalidNames, 1);
+  assert.equal(result.report.invalidLinks, 1);
+  assert.equal(xianyuSearch({ ...options, titles: ['面议'] }).status, 'invalid-prices');
 });
 
 test('Xianyu blocks uploads for another page, ambiguous prices and visible verification', () => {

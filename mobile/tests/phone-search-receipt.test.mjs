@@ -19,6 +19,14 @@ function memoryStorage() {
   };
 }
 
+test('phone sync keeps skipped cards separate from task filters and deduplication', async () => {
+  const receipt = await receiptFrom({ data: { skipped: 2, found: 19 } });
+  assert.equal(receipt.skipped, 2);
+  assert.equal(receipt.extracted, 30);
+  assert.equal(receipt.found, 19);
+  assert.equal((await receiptFrom({ data: { skipped: -1 } })).skipped, undefined);
+});
+
 test('phone sync preserves the server count separately from the extracted count', async () => {
   assert.deepEqual(await receiptFrom({ code: '200', data: { found: 19 } }, { 'X-Request-ID': 'sync-86' }), {
     site: 'Xianyu', extracted: 30, found: 19, receivedAt: time.toISOString(), requestId: 'sync-86',

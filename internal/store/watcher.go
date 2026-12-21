@@ -43,7 +43,7 @@ var tables = map[model.Site]siteTables{
 	},
 	model.Xianyu: {
 		watchers: "xianyu_hunter", records: "xianyu_goods_record", foreignKey: "hunterInstanceId",
-		recordID: "id", recordFields: "id,name,priceFen,thumbnailImageUrl,itemUrl,publishedAt,notificationPending",
+		recordID: "id", recordFields: "id,name,priceFen,priceUnit,thumbnailImageUrl,itemUrl,publishedAt,notificationPending",
 		baseline: true,
 	},
 	model.Surveillance: {watchers: "surveillance_record", surveillance: true},

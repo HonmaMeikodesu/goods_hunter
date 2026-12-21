@@ -540,11 +540,10 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 		wantFound := `"found":1`
 		if sample.site == model.Xianyu {
 			longItem := market.PhoneSearchItem{Href: "/item?id=234", Name: strings.Repeat("界", 21845) + "x", Price: "1250"}
-			items = append(items, longItem)
-			out := call("POST", mobile+"phone-search", "application/json", phoneBody(items), nil, 400, "040004", token)
+			out := call("POST", mobile+"phone-search", "application/json", phoneBody([]market.PhoneSearchItem{longItem}), nil, 400, "040004", token)
 			var reply response
 			if err := json.Unmarshal(out.Body.Bytes(), &reply); err != nil || reply.Data != nil ||
-				reply.Msg != "闲鱼上传的第 2 件商品的 UTF-8 标题超过 65535 字节的存储上限。" {
+				reply.Msg != "闲鱼上传的第 1 件商品的 UTF-8 标题超过 65535 字节的存储上限。" {
 				t.Fatal("Xianyu response did not identify the invalid title without exposing submitted values")
 			}
 			var count int
@@ -552,7 +551,9 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 			if err != nil || count != 0 {
 				t.Fatalf("invalid Xianyu batch wrote %d records: %v", count, err)
 			}
-			items[1].Name = longXianyuTitle
+			items = append(items, longItem,
+				market.PhoneSearchItem{Href: "/item?id=345", Name: "Fixture", Price: "面议"},
+				market.PhoneSearchItem{Href: "/item?id=234", Name: longXianyuTitle, Price: "2500", PriceUnit: "day"})
 			wantFound = `"found":2`
 		}
 		body := phoneBody(items)
@@ -580,10 +581,11 @@ func TestLegacyAccountAndWatcherRoutes(t *testing.T) {
 	}
 	var foundLongXianyuTitle bool
 	for _, product := range products.Data {
-		foundLongXianyuTitle = foundLongXianyuTitle || product.Site == model.Xianyu && product.Name == longXianyuTitle
+		foundLongXianyuTitle = foundLongXianyuTitle || product.Site == model.Xianyu && product.Name == longXianyuTitle &&
+			product.Price == "人民币 ¥25.00/天"
 	}
 	if !foundLongXianyuTitle {
-		t.Fatal("Xianyu discovery lost the long title")
+		t.Fatal("Xianyu discovery lost the long title or daily rate")
 	}
 	optedInTasks = call("GET", mobile+"tasks?phoneSearch=Yahoo&phoneSearch=Mercari&phoneSearch=Mandarake&phoneSearch=YahooFleamarket&phoneSearch=Xianyu",
 		"", "", nil, 200, "200", token)

@@ -10,7 +10,7 @@ export type PhoneSearchSync = { status: 'done'; receipt: PhoneSearchReceipt } | 
   { status: 'failed'; detail?: string };
 
 export type PhoneSearchOutcome = (BlockedPhoneSearch | { status: 'expired' | 'failed'; detail?: string } |
-  { status: 'done'; extracted: number; found: number | null; receivedAt: number; requestId?: string }) &
+  { status: 'done'; extracted: number; skipped?: number; found: number | null; receivedAt: number; requestId?: string }) &
   { diagnosticReport?: string };
 
 type PhoneSearchPage = { url: string; requiresYahooLogin: boolean };
@@ -41,7 +41,8 @@ export function batchUpdates(tasks: PhoneSearchChoice[], outcomes: PhoneSearchSy
     const result = outcomes[index];
     if (!result) updates[task.key] = { status: 'paused' };
     else if (result.status === 'done') {
-      updates[task.key] = { status: 'done', detail: `提取 ${result.receipt.extracted} 件` };
+      const { extracted, skipped } = result.receipt;
+      updates[task.key] = { status: 'done', detail: `提取 ${extracted} 件` + (skipped ? `，跳过 ${skipped} 件` : '') };
     } else updates[task.key] = result;
   });
   return updates;

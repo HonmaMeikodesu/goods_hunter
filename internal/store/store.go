@@ -63,14 +63,19 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			return fmt.Errorf("schema statement %d: %w", i+1, err)
 		}
 	}
-	if err := s.addScanWatcherID(ctx); err != nil {
+	if err := s.ensureColumn(ctx, "SELECT watcherId FROM search_scan_record LIMIT 0",
+		"ALTER TABLE search_scan_record ADD COLUMN watcherId varchar(255) NULL"); err != nil {
 		return fmt.Errorf("add search scan watcher ID: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "SELECT priceUnit FROM xianyu_goods_record LIMIT 0",
+		"ALTER TABLE xianyu_goods_record ADD COLUMN priceUnit varchar(8) NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("add Xianyu price unit: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) addScanWatcherID(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, "SELECT watcherId FROM search_scan_record LIMIT 0")
+func (s *Store) ensureColumn(ctx context.Context, check, add string) error {
+	rows, err := s.db.QueryContext(ctx, check)
 	if err == nil {
 		return rows.Close()
 	}
@@ -78,7 +83,7 @@ func (s *Store) addScanWatcherID(ctx context.Context) error {
 	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1054 { // Unknown column.
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, "ALTER TABLE search_scan_record ADD COLUMN watcherId varchar(255) NULL")
+	_, err = s.db.ExecContext(ctx, add)
 	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1060 { // A concurrent initialization added the column.
 		return nil
 	}

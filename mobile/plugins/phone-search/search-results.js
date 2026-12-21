@@ -747,6 +747,11 @@
     report.invalidNames = items.filter(item => !item.name).length;
     report.invalidLinks = items.filter(item => !item.href).length;
     if (requirePrice) report.invalidPrices = items.filter(item => !item.price).length;
+    if (site === 'XIANYU') {
+      const valid = items.filter(item => item.name && item.href && item.price);
+      if (valid.length !== items.length) report.skippedCards = report.visibleCards - valid.length;
+      if (valid.length) return encode(valid);
+    }
     if (report.invalidNames || report.invalidLinks) return reply('invalid-cards');
     if (report.invalidPrices) return reply('invalid-prices');
     return encode(items);
@@ -863,16 +868,25 @@
     })), true);
   }
 
-  function xianyuFen(card) {
+  function xianyuPrice(card) {
     const row = card.querySelector('[class*="row3-wrap-price--"]');
-    if (!row || [...row.querySelectorAll('[class*="magnitude--"]')].some(visible)) return '';
-    const wrap = row.querySelector('[class*="price-wrap--"]');
-    if (!wrap || !visible(wrap)) return '';
-    const amount = wrap.textContent.trim().normalize('NFKC').replace(/[\s\uFEFF]+/g, '');
-    const match = amount.match(/^¥?([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.([0-9]{1,2}))?$/);
-    if (!match) return '';
+    const wrap = row?.querySelector('[class*="price-wrap--"]');
+    if (!wrap || !visible(wrap)) return null;
+    const compact = value => value.normalize('NFKC').replace(/\s+/g, '');
+    const amount = compact(wrap.textContent).replace(/^¥/, '');
+    const match = amount.match(/^([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.([0-9]{1,2}))?(\/天)?$/);
+    if (!match) return null;
+    // The rate can be inside the price, in the unit span, or immediately after it.
+    // Never parse the trailing interest count as part of the amount.
+    const line = compact(row.textContent ?? '').replace(/^¥/, '');
+    const suffix = line.startsWith(amount) ? line.slice(amount.length) : '';
+    if (suffix.startsWith('/') && !suffix.startsWith('/天')) return null;
+    const daily = !!match[3] || suffix.startsWith('/天');
+    const units = [...row.querySelectorAll('[class*="magnitude--"]')].filter(visible).map(unit => compact(unit.textContent));
+    if (units.some(unit => unit !== '/天' && !(daily && unit === '天'))) return null;
     const fen = Number(match[1].replace(/,/g, '') + (match[2] ?? '').padEnd(2, '0'));
-    return Number.isSafeInteger(fen) ? String(fen) : '';
+    if (!Number.isSafeInteger(fen)) return null;
+    return daily || units.length ? { price: String(fen), priceUnit: 'day' } : { price: String(fen) };
   }
 
   function xianyuTitle(card) {
@@ -913,7 +927,7 @@
       const target = productAddress(card.getAttribute('href'), 'www.goofish.com', /^\/item$/);
       const ids = target?.searchParams.getAll('id') ?? [];
       const id = ids.length === 1 && /^[0-9]{1,30}$/.test(ids[0]) ? ids[0] : '';
-      return { href: id ? target.origin + '/item?id=' + id : '', name: xianyuTitle(card), price: xianyuFen(card),
+      return { href: id ? target.origin + '/item?id=' + id : '', name: xianyuTitle(card), ...xianyuPrice(card),
         image: imageSource(card.querySelector('[class*="feeds-image-container--"] img')) };
     }, true);
   }

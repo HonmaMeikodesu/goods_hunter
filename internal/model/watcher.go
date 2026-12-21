@@ -57,6 +57,7 @@ type Item struct {
 	Price              string
 	MarketPrice        string
 	Amount             int64
+	PriceUnit          string `json:",omitempty"`
 	BuyNow             *int64
 	BidCount           *int64
 	Status             string
@@ -67,6 +68,7 @@ type Item struct {
 }
 
 const (
+	PricePerDay    = "day"
 	ListingOnSale  = "on_sale"
 	ListingSoldOut = "sold_out"
 )
@@ -92,7 +94,11 @@ func (i Item) SearchPrice(site Site) string {
 	case YahooFleamarket:
 		return fmt.Sprintf("¥%d", i.Amount)
 	case Xianyu:
-		return fmt.Sprintf("人民币 ¥%d.%02d", i.Amount/100, i.Amount%100)
+		price := fmt.Sprintf("人民币 ¥%d.%02d", i.Amount/100, i.Amount%100)
+		if i.PriceUnit == PricePerDay {
+			return price + "/天"
+		}
+		return price
 	default:
 		return i.Price
 	}

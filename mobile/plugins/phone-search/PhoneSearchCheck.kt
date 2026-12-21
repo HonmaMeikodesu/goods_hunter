@@ -374,7 +374,8 @@ internal class PageCheck(
       return
     }
     val pageUrl = if (site == PhoneSite.SURUGAYA) url else documentURL
-    finishPage("ready", PhoneCapture(pageUrl, items, extractionSummary("读取通过 · ${items.length()} 件", report)))
+    val skipped = if (site == PhoneSite.XIANYU) report.optInt("skippedCards", 0) else 0
+    finishPage("ready", PhoneCapture(pageUrl, items, extractionSummary("读取通过 · ${items.length()} 件", report), skipped = skipped))
   }
 
   private fun readinessConfirmed() {

@@ -37,6 +37,8 @@ const checkLabels: Record<PhoneTaskState['status'], string> = {
 };
 
 function checkLabel(choice: PhoneSearchChoice, result: PhoneTaskState) {
+  if (choice.site === 'Xianyu' && result.status === 'invalid-prices') return '本页没有可读取的商品价格';
+  if (choice.site === 'Xianyu' && result.status === 'invalid-cards') return '本页没有信息完整的商品';
   if (result.status === 'verification' && choice.site === 'Surugaya') return '需要完成 Cloudflare 人工验证';
   return checkLabels[result.status];
 }

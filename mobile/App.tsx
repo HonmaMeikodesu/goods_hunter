@@ -767,6 +767,7 @@ function SyncReceipt({ receipt, saveFailed, diagnostic }: {
         <View style={styles.metric}><Text style={styles.siteCount}>服务端接受</Text>
           <Text style={styles.heading}>{receipt.found === null ? '未知' : `${receipt.found} 件`}</Text></View>
       </View>
+      {receipt.skipped ? <Text style={styles.subtle}>另有 {receipt.skipped} 件商品信息不完整，已跳过。</Text> : null}
       {saveFailed ? <Text style={styles.warning}>这次回执暂时只能在当前会话查看。</Text> : null}
     </View> : <Text style={styles.subtle}>还没有成功的同步回执。</Text>}
     {receipt?.requestId || diagnostic ? <View style={styles.panel}>

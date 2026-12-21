@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS `xianyu_goods_record` (
   `id` varchar(200) NOT NULL,
   `name` text NOT NULL,
   `priceFen` bigint NOT NULL,
+  `priceUnit` varchar(8) NOT NULL DEFAULT '',
   `thumbnailImageUrl` text NOT NULL,
   `itemUrl` text NOT NULL,
   `publishedAt` varchar(255) NULL,

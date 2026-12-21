@@ -87,6 +87,10 @@ type xianyuResponse struct {
 
 var xianyuID = regexp.MustCompile(`^[0-9]{1,30}$`)
 
+func validXianyuPriceUnit(unit string) bool {
+	return unit == "" || unit == model.PricePerDay
+}
+
 func (c *Client) xianyuSearch(ctx context.Context, condition model.Condition) ([]model.Item, error) {
 	var response xianyuResponse
 	if err := c.invoke(ctx, c.endpoints.XianyuURL, map[string]string{"keyword": condition.Keyword}, &response); err != nil {
@@ -107,27 +111,34 @@ func (c *Client) xianyuSearch(ctx context.Context, condition model.Condition) ([
 		return nil, InvalidResponse
 	}
 	var items []model.Item
+	readable := 0
 	for _, raw := range response.Items {
 		var good struct {
 			ID                string
 			Name              string
 			PriceFen          *float64
+			PriceUnit         string
 			ThumbnailImageURL json.RawMessage
 			PublishedAt       json.RawMessage
 		}
 		if json.Unmarshal(raw, &good) != nil || !xianyuID.MatchString(good.ID) ||
-			strings.TrimSpace(good.Name) == "" || !safeAmount(good.PriceFen) {
-			return nil, InvalidItems
+			strings.TrimSpace(good.Name) == "" || len(good.Name) > 65535 || !safeAmount(good.PriceFen) ||
+			!validXianyuPriceUnit(good.PriceUnit) {
+			continue
 		}
 		published, ok := optionalDate(good.PublishedAt)
 		if !ok {
-			return nil, InvalidItems
+			continue
 		}
+		readable++
 		amount := int64(*good.PriceFen)
 		if condition.Matches(good.Name, amount) {
 			items = append(items, model.Item{ID: good.ID, Name: good.Name, Amount: amount,
-				URL: xianyuItem + good.ID, Image: httpsImage(good.ThumbnailImageURL), PublishedAt: published})
+				URL: xianyuItem + good.ID, Image: httpsImage(good.ThumbnailImageURL), PublishedAt: published, PriceUnit: good.PriceUnit})
 		}
+	}
+	if readable == 0 {
+		return nil, InvalidItems
 	}
 	return deduplicate(items), nil
 }

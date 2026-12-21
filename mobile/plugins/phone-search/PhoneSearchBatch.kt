@@ -27,7 +27,9 @@ import java.util.concurrent.TimeUnit
 
 internal data class PhoneTask(val site: String, val id: String, val url: String, val requiresYahooLogin: Boolean)
 
-internal data class PhoneCapture(val pageUrl: String, val items: JSONArray, val report: String, val detail: JSONObject? = null)
+internal data class PhoneCapture(
+  val pageUrl: String, val items: JSONArray, val report: String, val detail: JSONObject? = null, val skipped: Int = 0,
+)
 
 internal fun validatePhoneSession(origin: String, token: String) {
   val uri = URI(origin)
@@ -81,7 +83,7 @@ internal class PhoneSearchBatch(val tasks: List<PhoneTask>, origin: String, priv
 
       override fun onResponse(call: Call, response: Response) {
         val result = try {
-          response.use { readReceipt(it, capture.items.length()) }
+          response.use { readReceipt(it, capture) }
         } catch (_: Exception) {
           failure("无法读取同步回执，请稍后重试。")
         }
@@ -90,7 +92,7 @@ internal class PhoneSearchBatch(val tasks: List<PhoneTask>, origin: String, priv
     })
   }
 
-  private fun readReceipt(response: Response, extracted: Int): WritableMap {
+  private fun readReceipt(response: Response, capture: PhoneCapture): WritableMap {
     if (response.code == 401) return outcome("expired")
     val reply = JSONObject(response.peekBody(64 * 1024L).string())
     val data = reply.optJSONObject("data")
@@ -102,7 +104,8 @@ internal class PhoneSearchBatch(val tasks: List<PhoneTask>, origin: String, priv
       else -> return failure("同步未完成，请稍后重试。")
     }
     return outcome("done").apply {
-      putInt("extracted", extracted)
+      putInt("extracted", capture.items.length())
+      if (capture.skipped > 0) putInt("skipped", capture.skipped)
       val found = data?.opt("found") as? Number
       if (found == null) putNull("found") else putDouble("found", found.toDouble())
       putDouble("receivedAt", System.currentTimeMillis().toDouble())

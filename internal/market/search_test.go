@@ -456,6 +456,7 @@ func TestFleamarketChecksEveryPageAndBuildsTrustedLinks(t *testing.T) {
 }
 
 func TestXianyuContractAndPriceFilters(t *testing.T) {
+	allInvalid := false
 	badCurrency := false
 	blocked := false
 	c := fakeCollector(t, func(r *http.Request) (int, any) {
@@ -475,15 +476,25 @@ func TestXianyuContractAndPriceFilters(t *testing.T) {
 		if badCurrency {
 			currency = "JPY"
 		}
+		rows := []any{item("111", "面码 手办", -1)}
+		if !allInvalid {
+			daily := item("123", "面码 手办", 1499)
+			daily["priceUnit"] = "day"
+			rows = append(rows, daily, item("456", "面码 手办", 1500),
+				item("789", "面码 手办 求购", 1400), item("987", "面码 徽章", 1400))
+		}
 		return 200, map[string]any{"success": true, "source": "xianyu", "keyword": "面码", "page": 1, "pageSize": 30,
 			"sort": "newest", "currency": currency, "resultState": "items", "hasMore": false,
-			"items": []any{item("123", "面码 手办", 1499), item("456", "面码 手办", 1500),
-				item("789", "面码 手办 求购", 1400), item("987", "面码 徽章", 1400)}}
+			"items": rows}
 	})
 	filter := condition(t, model.Xianyu, `{"keyword":"面码","maxPrice":14.99,"includeKeywords":[" 手办 "],"excludeKeywords":["求购"]}`)
 	items, err := c.Search(t.Context(), model.Xianyu, filter)
-	if err != nil || len(items) != 1 || items[0].Amount != 1499 || items[0].URL != "https://www.goofish.com/item?id=123" {
+	if err != nil || len(items) != 1 || items[0].Amount != 1499 || items[0].PriceUnit != "day" || items[0].URL != "https://www.goofish.com/item?id=123" {
 		t.Fatalf("Xianyu results = %+v, %v", items, err)
+	}
+	allInvalid = true
+	if _, err := c.Search(t.Context(), model.Xianyu, filter); err != InvalidItems {
+		t.Fatalf("unreadable page returned %v", err)
 	}
 	badCurrency = true
 	if _, err := c.Search(t.Context(), model.Xianyu, filter); err != InvalidResponse {

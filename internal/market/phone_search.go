@@ -21,6 +21,7 @@ type PhoneSearchItem struct {
 	Name        string `json:"name"`
 	Image       string `json:"image"`
 	Price       string `json:"price"`
+	PriceUnit   string `json:"priceUnit,omitempty"`
 	MarketPrice string `json:"marketPrice"`
 	BuyNow      string `json:"buyNow"`
 	BidCount    string `json:"bidCount"`
@@ -100,19 +101,28 @@ func PhoneSearchItems(site model.Site, condition model.Condition, page PhoneSear
 		return nil, InvalidItems
 	}
 	items := make([]model.Item, 0, len(page.Items))
+	var firstRejection error
+	readable := 0
 	for i, row := range page.Items {
 		item, err := rules.readItem(row)
 		if err != nil {
 			if rejection, ok := err.(XianyuPhoneRejection); ok {
-				rejection.row = i + 1
-				return nil, rejection
+				if firstRejection == nil {
+					rejection.row = i + 1
+					firstRejection = rejection
+				}
+				continue
 			}
 			return nil, err
 		}
+		readable++
 		if site.UsesBaseline() && !condition.Matches(item.Name, item.Amount) {
 			continue
 		}
 		items = append(items, item)
+	}
+	if readable == 0 && firstRejection != nil {
+		return nil, firstRejection
 	}
 	return deduplicate(items), nil
 }
@@ -329,10 +339,10 @@ func xianyuPhoneItem(row PhoneSearchItem) (model.Item, error) {
 		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的 UTF-8 标题超过 65535 字节的存储上限"}
 	}
 	amount, err := strconv.ParseUint(row.Price, 10, 53)
-	if err != nil {
+	if err != nil || !validXianyuPriceUnit(row.PriceUnit) {
 		return model.Item{}, XianyuPhoneRejection{cause: InvalidItems, reason: "的价格无效"}
 	}
 	id := ids[0]
-	return model.Item{ID: id, Name: name, URL: xianyuItem + id, Amount: int64(amount),
+	return model.Item{ID: id, Name: name, URL: xianyuItem + id, Amount: int64(amount), PriceUnit: row.PriceUnit,
 		Image: phoneProductImage(xianyuURL, row.Image, "alicdn.com", "goofish.com")}, nil
 }

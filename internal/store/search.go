@@ -149,7 +149,7 @@ func insertItem(ctx context.Context, tx *sql.Tx, w model.Watcher, item model.Ite
 	case model.YahooFleamarket:
 		args = append(args, item.Amount, item.Image, item.URL, item.Status, item.PublishedAt, pending)
 	case model.Xianyu:
-		args = append(args, item.Amount, item.Image, item.URL, item.PublishedAt, pending)
+		args = append(args, item.Amount, item.PriceUnit, item.Image, item.URL, item.PublishedAt, pending)
 	case model.Surugaya:
 		args = append(args, nullable(item.Price), nullable(item.MarketPrice))
 	default:
@@ -168,9 +168,9 @@ func nullable(value string) any {
 }
 
 func readPending(ctx context.Context, tx *sql.Tx, w model.Watcher) ([]model.Item, error) {
-	query := "SELECT id,name,priceFen,thumbnailImageUrl,itemUrl,'' FROM xianyu_goods_record"
+	query := "SELECT id,name,priceFen,thumbnailImageUrl,itemUrl,'',priceUnit FROM xianyu_goods_record"
 	if w.Site == model.YahooFleamarket {
-		query = "SELECT id,name,price,thumbnailImageUrl,itemUrl,status FROM yahoo_fleamarket_goods_record"
+		query = "SELECT id,name,price,thumbnailImageUrl,itemUrl,status,'' FROM yahoo_fleamarket_goods_record"
 	}
 	rows, err := tx.QueryContext(ctx, query+" WHERE hunterInstanceId=? AND notificationPending=1 ORDER BY createdAt,id", w.ID)
 	if err != nil {
@@ -180,7 +180,7 @@ func readPending(ctx context.Context, tx *sql.Tx, w model.Watcher) ([]model.Item
 	var pending []model.Item
 	for rows.Next() {
 		var item model.Item
-		if err := rows.Scan(&item.ID, &item.Name, &item.Amount, &item.Image, &item.URL, &item.Status); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Amount, &item.Image, &item.URL, &item.Status, &item.PriceUnit); err != nil {
 			return nil, err
 		}
 		pending = append(pending, item)

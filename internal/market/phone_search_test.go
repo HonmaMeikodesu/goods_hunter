@@ -28,6 +28,23 @@ func TestXianyuPhoneSearchPreservesLongTitles(t *testing.T) {
 	}
 }
 
+func TestXianyuPhoneSearchDailyRateAndFilteredBatch(t *testing.T) {
+	saved := condition(t, model.Xianyu, `{"keyword":"sample","maxPrice":25}`)
+	page := PhoneSearchPage{PageURL: SearchURL(model.Xianyu, saved), Items: []PhoneSearchItem{
+		{Href: "/item?id=123", Name: "fixture", Price: "2500", PriceUnit: "day"},
+		{Href: "/item?id=234", Name: "fixture", Price: "2500", PriceUnit: "other"},
+		{Href: "/item?id=345", Name: "fixture", Price: "2501"},
+	}}
+	items, err := PhoneSearchItems(model.Xianyu, saved, page)
+	if err != nil || len(items) != 1 || items[0].ID != "123" || items[0].SearchPrice(model.Xianyu) != "人民币 ¥25.00/天" {
+		t.Fatalf("daily rental: %+v, %v", items, err)
+	}
+	page.Items = page.Items[1:]
+	if items, err := PhoneSearchItems(model.Xianyu, saved, page); err != nil || len(items) != 0 {
+		t.Fatalf("valid but filtered items must count as readable: %+v, %v", items, err)
+	}
+}
+
 func TestXianyuPhoneSearchRejectsInvalidFields(t *testing.T) {
 	saved := condition(t, model.Xianyu, `{"keyword":"sample"}`)
 	pageURL := SearchURL(model.Xianyu, saved)
@@ -42,12 +59,16 @@ func TestXianyuPhoneSearchRejectsInvalidFields(t *testing.T) {
 		{"price", validLink, "fixture", "-1", "的价格无效"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
-			items, err := PhoneSearchItems(model.Xianyu, saved, PhoneSearchPage{PageURL: pageURL, Items: []PhoneSearchItem{
-				{Href: "/item?id=234", Name: "fixture", Price: "1250"},
-				{Href: tc.href, Name: tc.name, Price: tc.price},
-			}})
-			if len(items) != 0 || !errors.Is(err, InvalidItems) || err.Error() != "闲鱼上传的第 2 件商品"+tc.reason+"。" {
-				t.Fatalf("expected a sanitized item rejection without partial results, got %d items: %v", len(items), err)
+			bad := PhoneSearchItem{Href: tc.href, Name: tc.name, Price: tc.price}
+			page := PhoneSearchPage{PageURL: pageURL, Items: []PhoneSearchItem{bad, bad}}
+			items, err := PhoneSearchItems(model.Xianyu, saved, page)
+			if len(items) != 0 || !errors.Is(err, InvalidItems) || err.Error() != "闲鱼上传的第 1 件商品"+tc.reason+"。" {
+				t.Fatalf("expected a sanitized rejection for an unreadable page, got %d items: %v", len(items), err)
+			}
+			page.Items[1] = PhoneSearchItem{Href: "/item?id=234", Name: "fixture", Price: "1250"}
+			items, err = PhoneSearchItems(model.Xianyu, saved, page)
+			if err != nil || len(items) != 1 || items[0].ID != "234" {
+				t.Fatalf("expected only the readable item: %+v, %v", items, err)
 			}
 		})
 	}
@@ -125,6 +146,7 @@ func TestPhoneSearchAdditionalMarketplaces(t *testing.T) {
 			if _, err := PhoneSearchItems(tc.site, saved, PhoneSearchPage{PageURL: target.String(), Items: page.Items}); !errors.Is(err, TargetMismatch) {
 				t.Fatalf("changed search condition: %v", err)
 			}
+			page.Items = page.Items[:1]
 			page.Items[0].Href = "https://example.test" + tc.row.Href
 			if _, err := PhoneSearchItems(tc.site, saved, page); !errors.Is(err, InvalidItems) {
 				t.Fatalf("off-site product URL: %v", err)
